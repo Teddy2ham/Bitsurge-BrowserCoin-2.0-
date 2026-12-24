@@ -95,6 +95,7 @@ function ensureNode(): Node {
     notifySnap = null;
     render();
   });
+  node.onSync(() => render());
   return node;
 }
 
@@ -259,10 +260,16 @@ function dashboardHtml(): string {
   const pendingH = getPendingShards(st, addr);
   const hps = n.miner.getStatus().hashesPerSecond;
   const minerOn = n.miner.getStatus().running;
-  const status = pool
-    ? `${minerOn ? 'mining' : 'idle'} (Pool ${pool.poolId})`
-    : `${minerOn ? 'mining' : 'idle'} (Solo)`;
+  const sync = n.getSyncStatus();
+  const mode = pool ? `Pool ${pool.poolId}` : 'Solo';
+  const status = sync.syncing
+    ? `syncing chain (${mode})`
+    : `${minerOn ? 'mining' : 'idle'} (${mode})`;
+  const syncNote = sync.syncing
+    ? `<p class="gas-line">Syncing chain${sync.targetHeight > 0 ? ` ${sync.localHeight}/${sync.targetHeight}` : ''}. Mining starts when the local chain catches up.</p>`
+    : '';
   return `<h1 class="page-title">STATS OVERVIEW</h1>
+    ${syncNote}
     <div class="cards">
       <section class="card">
         <h3>CURRENT POOL/REWARDS STATUS</h3>
