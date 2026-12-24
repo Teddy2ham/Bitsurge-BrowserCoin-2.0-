@@ -1,11 +1,14 @@
 import { bytesToHex, compareBytes } from '../util/binary.js';
 import { MAX_MEMPOOL_TXS, MEMPOOL_TX_TTL_MS, MIN_FEE_PER_BYTE, TARGET_BLOCK_TIME_S } from './genesis.js';
-import { getAccount, getLock, getPendingFees, getPendingSurge, getShards, requiredGasFee, type State } from './state.js';
+import { getAccount, getLock, getPendingFees, getPendingShards, getPendingSurge, getShards, requiredGasFee, type State } from './state.js';
+import { quoteVaultPayout } from '../bitsurge/vault.js';
 import { evalScript, scriptHash } from './script.js';
 import {
   encodedTxLen,
+  isGasFreeAction,
   isLock,
   isRedeem,
+  isShardsOnlyClaim,
   redeemSighash,
   surgeDebit,
   txHash,
@@ -80,7 +83,13 @@ export class Mempool {
     const sErr = validateTxStructure(tx);
     if (sErr) return sErr;
 
-    const feeExempt = txKind(tx) === TxKind.Username || txKind(tx) === TxKind.Heartbeat;
+    const fromHex = isRedeem(tx) ? '' : bytesToHex(tx.from);
+    const shardsOnlyClaim = !isRedeem(tx) && isShardsOnlyClaim(
+      tx,
+      getPendingSurge(state, fromHex),
+      getPendingShards(state, fromHex),
+    );
+    const feeExempt = isGasFreeAction(tx) || shardsOnlyClaim;
     const feePerByte = tx.fee / BigInt(encodedTxLen(tx));
     if (!feeExempt && feePerByte < MIN_FEE_PER_BYTE) return 'fee too low';
     if (!isRedeem(tx) && !feeExempt && txKind(tx) !== TxKind.Transfer && txKind(tx) !== TxKind.Lock && tx.fee < requiredGasFee(state)) {
@@ -93,7 +102,6 @@ export class Mempool {
     if (isRedeem(tx)) return this.addRedeem(tx, state, feePerByte, hashHex, now);
 
     // Transfer / Lock: both debit `from` (amount + fee) and consume `nonce`.
-    const fromHex = bytesToHex(tx.from);
     const sender = getAccount(state, fromHex);
     // We allow nonces ≥ current expected (so a sender can queue a few ahead),
     // but cap how far ahead they can go to avoid memory pinning.
@@ -122,16 +130,29 @@ export class Mempool {
     // replaced by fee frees its own commitment again.
     const committed = this.pendingDebitFor(fromHex, sender.nonce, replaced?.hashHex);
     const debit = surgeDebit(tx);
+    const vaultPayout = txKind(tx) === TxKind.VaultRedeem
+      ? quoteVaultPayout(state.vault, tx.amount)
+      : 0n;
     const claimCredit = txKind(tx) === TxKind.ClaimRewards
       ? getPendingSurge(state, fromHex)
       : txKind(tx) === TxKind.ClaimFees
         ? getPendingFees(state, fromHex)
-        : 0n;
-    if (sender.balance + claimCredit < committed + debit) {
+        : vaultPayout;
+    if (txKind(tx) === TxKind.VaultRedeem) {
+      if (getShards(state, fromHex) < tx.amount) return 'insufficient BitShards';
+      const walletPays = sender.balance >= committed + debit;
+      const payoutPays = sender.balance >= committed
+        && sender.balance + vaultPayout >= committed + tx.fee
+        && vaultPayout >= tx.fee;
+      if (!walletPays && !payoutPays) {
+        return vaultPayout < tx.fee && sender.balance < committed + debit
+          ? 'payout below gas fee'
+          : committed > 0n
+            ? 'insufficient balance (unconfirmed sends already committed)'
+            : 'insufficient balance';
+      }
+    } else if (sender.balance + claimCredit < committed + debit) {
       return committed > 0n ? 'insufficient balance (unconfirmed sends already committed)' : 'insufficient balance';
-    }
-    if (txKind(tx) === TxKind.VaultRedeem && getShards(state, fromHex) < tx.amount) {
-      return 'insufficient BitShards';
     }
 
     if (replaced) this.entries.delete(replaced.hashHex);
@@ -242,6 +263,8 @@ export class Mempool {
     let expected = acct.nonce;
     let balance = acct.balance;
     let pendingCredit = getPendingSurge(state, senderHex) + getPendingFees(state, senderHex);
+    let shards = getShards(state, senderHex);
+    let vault = { ...state.vault };
     let i = 0;
     for (; i < sorted.length; i++) {
       const e = sorted[i]!;
@@ -251,6 +274,25 @@ export class Mempool {
         if (e.tx.nonce !== expected || balance + pendingCredit < cost) break;
         pendingCredit -= cost - balance;
         balance = 0n;
+        expected += 1;
+        continue;
+      }
+      if (txKind(e.tx) === TxKind.VaultRedeem) {
+        if (e.tx.nonce !== expected || shards < e.tx.amount) break;
+        const payout = quoteVaultPayout(vault, e.tx.amount);
+        if (balance >= cost) {
+          balance = balance - cost + payout;
+        } else if (balance + payout >= cost && payout >= e.tx.fee) {
+          // Zero-balance redeem: gas comes out of the vault payout.
+          balance = balance + payout - e.tx.fee;
+        } else {
+          break;
+        }
+        shards -= e.tx.amount;
+        vault = {
+          reserve: vault.reserve - payout,
+          shardsBurned: vault.shardsBurned + e.tx.amount,
+        };
         expected += 1;
         continue;
       }

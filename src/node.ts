@@ -1,7 +1,7 @@
 import { Blockchain } from './chain/blockchain.js';
 import { Mempool } from './chain/mempool.js';
-import { signTx, signLock, signAction, lockIdOf, redeemSighash, TxKind, type Transaction } from './chain/transaction.js';
-import { requiredGasFee } from './chain/state.js';
+import { signTx, signLock, signAction, lockIdOf, redeemSighash, isGasFreeAction, TxKind, type Transaction } from './chain/transaction.js';
+import { quoteVaultPayout } from './bitsurge/vault.js';
 import { scriptHash } from './chain/script.js';
 import { hashlockSigScript } from './chain/scriptBuild.js';
 import { sign as signMessage } from './crypto/keys.js';
@@ -20,6 +20,10 @@ import {
   deserializeState,
   getAccount,
   getLock,
+  getPendingShards,
+  getPendingSurge,
+  getShards,
+  requiredGasFee,
   serializeState,
   serializeLocks,
   serializeExtra,
@@ -1003,7 +1007,7 @@ export class Node {
   }
 
   submitAction(partial: Omit<Transaction, 'signature' | 'from' | 'nonce' | 'fee' | 'to'> & { fee?: bigint; to?: Uint8Array }): string | null {
-    const fee = partial.fee ?? this.currentGasFee();
+    const fee = partial.fee ?? this.defaultActionFee(partial);
     const tx = signAction(
       {
         ...partial,
@@ -1016,6 +1020,30 @@ export class Node {
       this.wallet.privateKey,
     );
     return this.submit(tx);
+  }
+
+  /**
+   * Username, heartbeat, and pool join/leave are gas-free. A shards-only
+   * ClaimRewards is also zero-fee so a miner with no BitSurge can claim
+   * BitShards and later pay vault gas from the redeem payout.
+   */
+  private defaultActionFee(partial: { kind?: TxKind; fee?: bigint }): bigint {
+    const kind = partial.kind ?? TxKind.Transfer;
+    if (isGasFreeAction({ kind } as Transaction)) return 0n;
+    if (kind === TxKind.ClaimRewards) {
+      const pendingS = getPendingSurge(this.chain.tipState, this.wallet.address);
+      const pendingH = getPendingShards(this.chain.tipState, this.wallet.address);
+      if (pendingS === 0n && pendingH > 0n) return 0n;
+    }
+    return this.currentGasFee();
+  }
+
+  /** True when a VaultRedeem would take gas out of the vault payout. */
+  vaultRedeemPaysGasFromPayout(amount: bigint): boolean {
+    const fee = this.currentGasFee();
+    if (this.mySpendable() >= fee) return false;
+    return quoteVaultPayout(this.chain.tipState.vault, amount) >= fee
+      && getShards(this.chain.tipState, this.wallet.address) >= amount;
   }
 
   /** Shared broadcast tail for a built script tx. */

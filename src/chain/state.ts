@@ -5,6 +5,8 @@ import { blockReward, MAX_MINING_SUPPLY } from './genesis.js';
 import { evalScript, scriptHash as hashScript, type ScriptContext } from './script.js';
 import {
   redeemSighash,
+  isGasFreeAction,
+  isShardsOnlyClaim,
   surgeDebit,
   txHash,
   txKind,
@@ -513,9 +515,14 @@ function applyRedeem(state: State, tx: Transaction, ctx: ApplyContext): string |
 
 function applyAction(state: State, tx: Transaction, ctx: ApplyContext): string | null {
   const minFee = requiredGasFee(state);
-  const feeExempt = txKind(tx) === TxKind.Username || txKind(tx) === TxKind.Heartbeat;
-  if (!feeExempt && tx.fee < minFee) return 'fee below dynamic gas';
   const fromHex = bytesToHex(tx.from);
+  const shardsOnlyClaim = isShardsOnlyClaim(
+    tx,
+    getPendingSurge(state, fromHex),
+    getPendingShards(state, fromHex),
+  );
+  const feeExempt = isGasFreeAction(tx) || shardsOnlyClaim;
+  if (!feeExempt && tx.fee < minFee) return 'fee below dynamic gas';
   const ts = ctx.blockTimestamp ?? ctx.blockMtp;
 
   switch (txKind(tx)) {
@@ -606,18 +613,24 @@ function applyAction(state: State, tx: Transaction, ctx: ApplyContext): string |
     case TxKind.VaultRedeem: {
       const shards = getShards(state, fromHex);
       if (shards < tx.amount) return 'insufficient BitShards';
-      const err = debitSender(state, tx);
-      if (err) return err;
+      const sender = getAccount(state, fromHex);
+      if (tx.nonce !== sender.nonce) return `bad nonce (expected ${sender.nonce}, got ${tx.nonce})`;
+      const { vault, payout } = applyVaultRedeem(state.vault, tx.amount);
+      let credit = payout;
+      if (sender.balance >= tx.fee) {
+        sender.balance -= tx.fee;
+      } else if (payout >= tx.fee) {
+        credit = payout - tx.fee;
+      } else {
+        return 'payout below gas fee';
+      }
+      sender.nonce += 1;
+      sender.balance += credit;
+      state.accounts.set(fromHex, sender);
       const nextShards = shards - tx.amount;
       if (nextShards === 0n) state.shards.delete(fromHex);
       else state.shards.set(fromHex, nextShards);
-      const { vault, payout } = applyVaultRedeem(state.vault, tx.amount);
       state.vault = vault;
-      if (payout > 0n) {
-        const acct = getAccount(state, fromHex);
-        acct.balance += payout;
-        state.accounts.set(fromHex, acct);
-      }
       return null;
     }
     case TxKind.Heartbeat: {

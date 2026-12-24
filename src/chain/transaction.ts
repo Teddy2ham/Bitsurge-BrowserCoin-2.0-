@@ -84,6 +84,31 @@ export function surgeDebit(tx: Transaction): bigint {
   }
 }
 
+/**
+ * A ClaimRewards tx that only collects BitShards (`pendingSurge === 0` and
+ * `pendingShards > 0`) may pay `fee = 0` so a zero-balance miner can claim
+ * shards and later redeem them at the Genesis Vault.
+ */
+export function isShardsOnlyClaim(
+  tx: Transaction,
+  pendingSurge: bigint,
+  pendingShards: bigint,
+): boolean {
+  return txKind(tx) === TxKind.ClaimRewards
+    && tx.fee === 0n
+    && pendingSurge === 0n
+    && pendingShards > 0n;
+}
+
+/** Username, heartbeat, and pool join/leave are gas-free onboarding actions. */
+export function isGasFreeAction(tx: Transaction): boolean {
+  const kind = txKind(tx);
+  return kind === TxKind.Username
+    || kind === TxKind.Heartbeat
+    || kind === TxKind.PoolJoin
+    || kind === TxKind.PoolLeave;
+}
+
 /** First-4-bytes tags used to self-identify Lock / Redeem encodings on the wire. */
 const LOCK_TAG = 0x4c4f434b; // 'LOCK'
 const REDEEM_TAG = 0x52444d31; // 'RDM1'
@@ -487,8 +512,10 @@ function validateActionStructure(tx: Transaction): string | null {
     case TxKind.VaultRedeem:
       if (tx.amount <= 0n) return 'vault: nothing to redeem';
       return null;
-    case TxKind.PoolLeave:
     case TxKind.ClaimRewards:
+      // fee = 0 is structurally valid; consensus admits it only for shards-only claims.
+      return null;
+    case TxKind.PoolLeave:
     case TxKind.ClaimFees:
       return null;
     default:

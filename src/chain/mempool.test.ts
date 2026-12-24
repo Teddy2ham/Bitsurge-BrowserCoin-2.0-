@@ -3,7 +3,9 @@ import { Mempool } from './mempool.js';
 import { signAction, signTx, TxKind } from './transaction.js';
 import { generateKeyPair } from '../crypto/keys.js';
 import { COIN, MEMPOOL_TX_TTL_MS, TARGET_BLOCK_TIME_S } from './genesis.js';
-import { emptyState, requiredGasFee, type State } from './state.js';
+import { emptyState, getPendingFees, requiredGasFee, type State } from './state.js';
+import { quoteVaultPayout } from '../bitsurge/vault.js';
+import { SHARD } from '../bitsurge/tokenomics.js';
 
 const GRACE_MS = TARGET_BLOCK_TIME_S * 1000;
 const BIG_BUDGET = 1 << 20; // plenty of room — these tests never hit the size cap
@@ -250,6 +252,130 @@ describe('BitSurge fee-exempt actions', () => {
       alice.privateKey,
     );
     expect(mp.add(claim, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
+  });
+
+  it('admits a zero-fee shards-only ClaimRewards from a zero-balance miner', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.pendingShards.set(alice.address, 2n * SHARD);
+    const mp = new Mempool();
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimRewards,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(claim, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
+  });
+
+  it('admits a zero-balance VaultRedeem when the vault payout covers gas', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    const amount = 2n * SHARD;
+    state.shards.set(alice.address, amount);
+    const fee = requiredGasFee(state);
+    expect(quoteVaultPayout(state.vault, amount)).toBeGreaterThanOrEqual(fee);
+    const mp = new Mempool();
+    const redeem = signAction(
+      {
+        kind: TxKind.VaultRedeem,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount,
+        fee,
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(redeem, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
+  });
+
+  it('rejects a zero-balance VaultRedeem when the payout is below gas', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.shards.set(alice.address, 1n);
+    const fee = requiredGasFee(state);
+    expect(quoteVaultPayout(state.vault, 1n)).toBeLessThan(fee);
+    const mp = new Mempool();
+    const redeem = signAction(
+      {
+        kind: TxKind.VaultRedeem,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 1n,
+        fee,
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(redeem, state)).toMatch(/payout below gas fee/);
+    expect(mp.size()).toBe(0);
+  });
+
+  it('admits a zero-balance ClaimFees tx paid from pending fees', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    const fee = requiredGasFee(state);
+    state.pendingFees.set(alice.address, fee + 1n);
+    expect(getPendingFees(state, alice.address)).toBeGreaterThanOrEqual(fee);
+    const mp = new Mempool();
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimFees,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee,
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(claim, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
+  });
+
+  it('admits gas-free pool join and leave txs from a zero-balance wallet', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    const mp = new Mempool();
+    const join = signAction(
+      {
+        kind: TxKind.PoolJoin,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 0,
+        poolId: 1,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(join, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
+
+    state.pools.set(alice.address, { poolId: 1, joinTime: 1, shares: 0 });
+    state.accounts.set(alice.address, { balance: 0n, nonce: 1 });
+    mp.clear();
+    const leave = signAction(
+      {
+        kind: TxKind.PoolLeave,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 1,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(leave, state)).toBeNull();
     expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
   });
 });

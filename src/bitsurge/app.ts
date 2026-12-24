@@ -291,7 +291,9 @@ function dashboardHtml(): string {
         <p class="orange">${surge(pendingS)} BitSurge · ${shards(pendingH)} BitShards</p>
         <button class="btn-orange claim-btn" data-act="claim-rewards">CLAIM REWARDS</button>
         <p class="note">Note: Your Pending Rewards are safe! They won't reset or disappear; you can claim them anytime.</p>
-        <p class="gas-line">Live dynamic gas fee: ${surge(n.currentGasFee())} BitSurge. If your spendable balance is 0, the claim fee is paid from pending BitSurge.</p>
+        <p class="gas-line">${pendingS === 0n && pendingH > 0n
+          ? 'BitShards-only claims are gas-free. After claiming, redeem BitShards in the Vault; if your wallet balance is below the gas fee, gas is deducted from the Vault payout.'
+          : `Live dynamic gas fee: ${surge(n.currentGasFee())} BitSurge. If your spendable balance is 0, the claim fee is paid from pending BitSurge.`}</p>
       </section>
       <section class="card">
         <h3>TOTAL REWARDS HISTORY</h3>
@@ -335,7 +337,7 @@ function poolsHtml(): string {
       <h3>PREFERRED POOL: ${poolDisplayName(preferred).toUpperCase()}</h3>
       <p>75% fee discount · ${formatFeePct(poolFeeBps(preferred, ts))} pool fee (standard ${formatFeePct(poolFeeBps(nextId, ts))})</p>
       <p>Next rotation: ${poolDisplayName(nextId)} in ${countdown}</p>
-      <p>Pool block rewards pay a ${formatFeePct(poolFeeBps(nextId, ts))} pool/dev fee, or ${formatFeePct(poolFeeBps(preferred, ts))} while that pool is preferred. Live dynamic gas fee: ${node ? surge(node.currentGasFee()) : '0'} BitSurge.</p>
+      <p>Pool block rewards pay a ${formatFeePct(poolFeeBps(nextId, ts))} pool/dev fee, or ${formatFeePct(poolFeeBps(preferred, ts))} while that pool is preferred. Joining or leaving a pool is gas-free. The 30-day pool commitment is the lock-in.</p>
     </div>
     <p class="pool-scroll-hint">Please scroll to see The full data of each pool to the right of the screen</p>
     <div class="pool-table">
@@ -405,7 +407,7 @@ function vaultHtml(): string {
         <div class="amount-box"><input data-vault-amount type="number" min="0" step="0.01" value="0" /><button class="max-pill" data-act="vault-max">MAX</button></div>
         <p data-vault-preview>Enter an amount to preview the BitSurge payout and price impact.</p>
         <button class="btn-orange claim-btn" data-act="redeem-vault">REDEEM BITSHARDS</button>
-        <p class="gas-line">Network gas fee: ${surge(n.currentGasFee())} BitSurge</p>
+        <p class="gas-line" data-vault-gas>Network gas fee: ${surge(n.currentGasFee())} BitSurge. If your wallet balance is below the gas fee, gas is deducted from the Vault payout.</p>
       </section>
     </div>`;
 }
@@ -749,7 +751,10 @@ function claim(kind: TxKind): void {
     notice('NOTHING TO CLAIM', 'Validator fees accrue as pending until you claim them.');
     return;
   }
-  const err = node.submitAction({ kind, amount: 0n });
+  const shardsOnly = kind === TxKind.ClaimRewards
+    && getPendingSurge(node.chain.tipState, node.wallet.address) === 0n
+    && getPendingShards(node.chain.tipState, node.wallet.address) > 0n;
+  const err = node.submitAction({ kind, amount: 0n, ...(shardsOnly ? { fee: 0n } : {}) });
   if (err) notice('CLAIM FAILED', err);
 }
 
@@ -768,7 +773,7 @@ function confirmJoin(poolId: number): void {
   const back = modal(`
     <h2>JOINING POOL ${poolId}</h2>
     <p>Disclaimer: Joining a Pool requires commitment for at least 30 days. Before you can leave to Solo mine or join another Pool!</p>
-    <p class="gas-line">Network gas fee: ${surge(node.currentGasFee())} BitSurge</p>
+    <p class="gas-line">Joining a pool is gas-free. The 30-day commitment is the lock-in.</p>
     <div class="modal-actions">
       <button class="btn-outline" data-m="cancel">CANCEL</button>
       <button class="btn-orange" data-m="go">PROCEED</button>
@@ -776,8 +781,8 @@ function confirmJoin(poolId: number): void {
   `);
   back.querySelector('[data-m="cancel"]')!.addEventListener('click', () => back.remove());
   back.querySelector('[data-m="go"]')!.addEventListener('click', () => {
-    const err = node!.submitAction({ kind: TxKind.PoolJoin, amount: 0n, poolId });
-    if (err) notice('JOINING POOL FAILED', err === 'insufficient balance' ? 'Pool join needs BitSurge to pay the network gas fee. Mine and claim rewards first.' : err);
+    const err = node!.submitAction({ kind: TxKind.PoolJoin, amount: 0n, poolId, fee: 0n });
+    if (err) notice('JOINING POOL FAILED', err);
     back.remove();
   });
 }
@@ -809,7 +814,7 @@ function confirmLeave(poolId: number): void {
   `);
   back.querySelector('[data-m="cancel"]')!.addEventListener('click', () => back.remove());
   back.querySelector('[data-m="go"]')!.addEventListener('click', () => {
-    const err = node!.submitAction({ kind: TxKind.PoolLeave, amount: 0n });
+    const err = node!.submitAction({ kind: TxKind.PoolLeave, amount: 0n, fee: 0n });
     if (err) notice('LEAVING POOL FAILED', err);
     back.remove();
   });
@@ -851,7 +856,18 @@ function updateVaultPreview(): void {
     const [w, f = ''] = raw.split('.');
     const delta = BigInt(w || '0') * SHARD + BigInt((f + '00000000').slice(0, 8) || '0');
     const preview = previewRedeem(node.chain.tipState.vault, delta);
-    out.textContent = `Payout: ${surge(preview.payout)} BitSurge · Price impact: ${(Number(preview.priceImpactBps) / 100).toFixed(2)}%`;
+    const fee = node.currentGasFee();
+    const fromPayout = node.vaultRedeemPaysGasFromPayout(delta);
+    const net = fromPayout ? preview.payout - fee : preview.payout;
+    out.textContent = fromPayout
+      ? `Payout: ${surge(preview.payout)} BitSurge · Gas deducted from payout: ${surge(fee)} BitSurge · You receive: ${surge(net)} BitSurge · Price impact: ${(Number(preview.priceImpactBps) / 100).toFixed(2)}%`
+      : `Payout: ${surge(preview.payout)} BitSurge · Price impact: ${(Number(preview.priceImpactBps) / 100).toFixed(2)}%`;
+    const gasLine = document.querySelector<HTMLElement>('[data-vault-gas]');
+    if (gasLine) {
+      gasLine.textContent = fromPayout
+        ? `Network gas fee: ${surge(fee)} BitSurge. Your wallet balance is below the gas fee, so gas will be deducted from the Vault payout.`
+        : `Network gas fee: ${surge(fee)} BitSurge. If your wallet balance is below the gas fee, gas is deducted from the Vault payout.`;
+    }
   } catch {
     out.textContent = 'Enter a valid BitShards amount.';
   }
@@ -863,8 +879,16 @@ function redeemVault(): void {
   const raw = document.querySelector<HTMLInputElement>('[data-vault-amount]')?.value ?? '0';
   const [w, f = ''] = raw.split('.');
   const amount = BigInt(w || '0') * SHARD + BigInt((f + '00000000').slice(0, 8) || '0');
+  const fee = node.currentGasFee();
+  const payout = previewRedeem(node.chain.tipState.vault, amount).payout;
+  if (node.mySpendable() < fee && payout < fee) {
+    notice('REDEEM FAILED', 'Vault payout is below the network gas fee. Redeem more BitShards so the payout can cover gas.');
+    return;
+  }
   const err = node.submitAction({ kind: TxKind.VaultRedeem, amount });
-  if (err) notice('REDEEM FAILED', err);
+  if (err) notice('REDEEM FAILED', err === 'payout below gas fee' || err === 'insufficient balance'
+    ? 'Vault payout is below the network gas fee, or the wallet cannot cover gas.'
+    : err);
 }
 
 export function bootBitSurge(): void {

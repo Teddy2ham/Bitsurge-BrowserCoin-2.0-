@@ -70,3 +70,8 @@ export function applyRedeem(vault: VaultState, deltaS: bigint): { vault: VaultSt
     payout: preview.payout,
   };
 }
+
+/** Quoted BitSurge payout for burning `deltaS` BitShards against `vault`. */
+export function quoteVaultPayout(vault: VaultState, deltaS: bigint): bigint {
+  return previewRedeem(vault, deltaS).payout;
+}
