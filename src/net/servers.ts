@@ -34,13 +34,11 @@ import {
  * internally (see `src/net/peer.ts:spawnPeer`).
  */
 const PROD_API_SERVERS: string[] = [
-  'https://api1.browsercoin.org',
-  'https://api2.browsercoin.org',
+  'http://localhost:9000',
 ];
 
 const PROD_SIGNALING_SERVERS: string[] = [
-  'https://peer1.browsercoin.org',
-  'https://peer2.browsercoin.org',
+  'http://localhost:9001',
 ];
 
 /**

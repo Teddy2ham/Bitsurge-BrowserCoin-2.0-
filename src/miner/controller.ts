@@ -585,7 +585,7 @@ export class MinerController {
 
     // Simulate apply against tip state to derive stateRoot.
     let sim = cloneState(this.chain.tipState);
-    let err = applyBlockTxs(sim, height, this.minerAddress, txs, scriptCtx);
+    let err = applyBlockTxs(sim, height, this.minerAddress, txs, { ...scriptCtx, blockTimestamp: timestamp });
     if (err) {
       // selectForBlock is balance- and nonce-aware, so a selected set should
       // always apply. If an edge case ever slips through, mine an empty block
@@ -594,7 +594,7 @@ export class MinerController {
       console.warn(`[miner] selected txs failed to apply (${err}), falling back to an empty block`);
       txs = [];
       sim = cloneState(this.chain.tipState);
-      err = applyBlockTxs(sim, height, this.minerAddress, txs, scriptCtx); // empty set always applies
+      err = applyBlockTxs(sim, height, this.minerAddress, txs, { ...scriptCtx, blockTimestamp: timestamp }); // empty set always applies
       if (err) {
         this.currentTemplate = null;
         return;

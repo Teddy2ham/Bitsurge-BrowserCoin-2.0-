@@ -49,7 +49,8 @@ export function saveWallet(kp: KeyPair): void {
   localStorage.setItem(WALLET_KEY, JSON.stringify(data));
 }
 
-const WALLET_FILE_TYPE = 'browsercoin-wallet';
+const WALLET_FILE_TYPE = 'bitsurge-wallet';
+const LEGACY_WALLET_FILE_TYPE = 'browsercoin-wallet';
 
 /** Serialize the wallet for export as a downloadable JSON file. */
 export function exportWalletJson(kp: KeyPair): string {
@@ -66,7 +67,7 @@ export function exportWalletJson(kp: KeyPair): string {
 /** Import from the file format produced by exportWalletJson. Throws on bad input. */
 export function importWalletJson(text: string): KeyPair {
   const parsed = JSON.parse(text) as { type?: string; privateKeyHex?: string };
-  if (parsed.type !== WALLET_FILE_TYPE) throw new Error('not a BrowserCoin wallet file');
+  if (parsed.type !== WALLET_FILE_TYPE && parsed.type !== LEGACY_WALLET_FILE_TYPE) throw new Error('not a BitSurge wallet file');
   if (!parsed.privateKeyHex) throw new Error('missing privateKeyHex');
   const kp = fromPrivateKey(hexToBytes(parsed.privateKeyHex));
   saveWallet(kp);

@@ -3,14 +3,14 @@ import { Mempool } from './mempool.js';
 import { signTx } from './transaction.js';
 import { generateKeyPair } from '../crypto/keys.js';
 import { COIN, MEMPOOL_TX_TTL_MS, TARGET_BLOCK_TIME_S } from './genesis.js';
-import type { State } from './state.js';
+import { emptyState, type State } from './state.js';
 
 const GRACE_MS = TARGET_BLOCK_TIME_S * 1000;
 const BIG_BUDGET = 1 << 20; // plenty of room — these tests never hit the size cap
 
 /** Build a state keyed by address-hex (addresses ARE pubkeys in our chain). */
 function stateWith(entries: Array<{ addr: string; balance: bigint; nonce: number }>): State {
-  const s: State = { accounts: new Map(), locks: new Map() };
+  const s: State = emptyState();
   for (const e of entries) s.accounts.set(e.addr, { balance: e.balance, nonce: e.nonce });
   return s;
 }

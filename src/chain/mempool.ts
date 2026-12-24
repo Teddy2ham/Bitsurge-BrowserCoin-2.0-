@@ -1,13 +1,16 @@
 import { bytesToHex, compareBytes } from '../util/binary.js';
 import { MAX_MEMPOOL_TXS, MEMPOOL_TX_TTL_MS, MIN_FEE_PER_BYTE, TARGET_BLOCK_TIME_S } from './genesis.js';
-import { getAccount, getLock, type State } from './state.js';
+import { getAccount, getLock, getPendingFees, getPendingSurge, getShards, requiredGasFee, type State } from './state.js';
 import { evalScript, scriptHash } from './script.js';
 import {
   encodedTxLen,
   isLock,
   isRedeem,
   redeemSighash,
+  surgeDebit,
   txHash,
+  txKind,
+  TxKind,
   validateTxStructure,
   type Transaction,
 } from './transaction.js';
@@ -79,6 +82,10 @@ export class Mempool {
 
     const feePerByte = tx.fee / BigInt(encodedTxLen(tx));
     if (feePerByte < MIN_FEE_PER_BYTE) return 'fee too low';
+    const feeExempt = txKind(tx) === TxKind.Username || txKind(tx) === TxKind.Heartbeat;
+    if (!isRedeem(tx) && !feeExempt && txKind(tx) !== TxKind.Transfer && txKind(tx) !== TxKind.Lock && tx.fee < requiredGasFee(state)) {
+      return 'fee below dynamic gas';
+    }
 
     const hashHex = bytesToHex(txHash(tx));
     if (this.entries.has(hashHex)) return null;
@@ -114,8 +121,17 @@ export class Mempool {
     // the explorer saw a pending payment that was never funded. The tx being
     // replaced by fee frees its own commitment again.
     const committed = this.pendingDebitFor(fromHex, sender.nonce, replaced?.hashHex);
-    if (sender.balance < committed + tx.amount + tx.fee) {
+    const debit = surgeDebit(tx);
+    const claimCredit = txKind(tx) === TxKind.ClaimRewards
+      ? getPendingSurge(state, fromHex)
+      : txKind(tx) === TxKind.ClaimFees
+        ? getPendingFees(state, fromHex)
+        : 0n;
+    if (sender.balance + claimCredit < committed + debit) {
       return committed > 0n ? 'insufficient balance (unconfirmed sends already committed)' : 'insufficient balance';
+    }
+    if (txKind(tx) === TxKind.VaultRedeem && getShards(state, fromHex) < tx.amount) {
+      return 'insufficient BitShards';
     }
 
     if (replaced) this.entries.delete(replaced.hashHex);
@@ -203,7 +219,7 @@ export class Mempool {
       if (e.hashHex === excludeHashHex) continue;
       if (e.tx.nonce < onChainNonce) continue;
       if (bytesToHex(e.tx.from) !== addressHex) continue;
-      total += e.tx.amount + e.tx.fee;
+      total += surgeDebit(e.tx);
     }
     return total;
   }
@@ -225,10 +241,19 @@ export class Mempool {
     const acct = getAccount(state, senderHex);
     let expected = acct.nonce;
     let balance = acct.balance;
+    let pendingCredit = getPendingSurge(state, senderHex) + getPendingFees(state, senderHex);
     let i = 0;
     for (; i < sorted.length; i++) {
       const e = sorted[i]!;
-      const cost = e.tx.amount + e.tx.fee;
+      const cost = surgeDebit(e.tx);
+      const claim = txKind(e.tx) === TxKind.ClaimRewards || txKind(e.tx) === TxKind.ClaimFees;
+      if (claim && balance < cost) {
+        if (e.tx.nonce !== expected || balance + pendingCredit < cost) break;
+        pendingCredit -= cost - balance;
+        balance = 0n;
+        expected += 1;
+        continue;
+      }
       if (e.tx.nonce !== expected || balance < cost) break;
       balance -= cost;
       expected += 1;

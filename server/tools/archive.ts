@@ -44,9 +44,11 @@ import {
   deserializeState,
   serializeState,
   serializeLocks,
+  serializeExtra,
   stateRoot,
   type StateRow,
   type LockRow,
+  type ExtraStateSnapshot,
 } from '../../src/chain/state.js';
 import { bytesToHex, compareBytes, hexToBytes } from '../../src/util/binary.js';
 import { BROWSERCOIN_NETWORK } from '../../src/net/network.js';
@@ -88,6 +90,7 @@ interface SnapshotFile {
   hashHex: string;
   accounts: StateRow[]; // state AFTER block `height`
   locks?: LockRow[];    // script locks live at block `height` (omitted pre-fork)
+  extra?: ExtraStateSnapshot;
 }
 
 // ─── CLI ─────────────────────────────────────────────────────────────────────
@@ -227,7 +230,7 @@ async function loadArchive(dir: string, chunkSize: number): Promise<LoadedArchiv
         // The archived tip carries the snapshot state. Trustless: the state's
         // recomputed merkle root must equal the header's stateRoot, which the
         // block's (already-archived) PoW commits to.
-        const state = deserializeState(snapshot.accounts, snapshot.locks ?? []);
+        const state = deserializeState(snapshot.accounts, snapshot.locks ?? [], snapshot.extra);
         if (compareBytes(stateRoot(state), block.header.stateRoot) !== 0) {
           throw new Error('snapshot.json stateRoot does not match archived tip header');
         }
@@ -315,6 +318,7 @@ async function flush(dir: string, chain: Blockchain, prev: LoadedArchive, chunkS
     hashHex: bytesToHex(chain.tip.hash),
     accounts: serializeState(chain.tipState),
     locks: serializeLocks(chain.tipState),
+    extra: serializeExtra(chain.tipState),
   };
   await writeJsonAtomic(path.join(dir, 'snapshot.json'), snapshot);
 

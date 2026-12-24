@@ -401,6 +401,7 @@ export class Blockchain {
     const applyErr = applyBlockTxs(newState, header.height, header.miner, transactions, {
       scriptsActive: scriptsActiveForMtp(mtp),
       blockMtp: mtp,
+      blockTimestamp: header.timestamp,
     });
     if (applyErr) return `apply: ${applyErr}`;
     if (!opts.skipStateRoot) {

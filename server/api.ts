@@ -38,11 +38,12 @@ import { decodeBlock, encodeBlock, encodeHeader, hashHeader, type Block } from '
 import { bytesToHex, hexToBytes } from '../src/util/binary.js';
 import { Mempool } from '../src/chain/mempool.js';
 import { decodeTx, encodeTx, type Transaction } from '../src/chain/transaction.js';
-import { serializeLocks, serializeState } from '../src/chain/state.js';
+import { serializeExtra, serializeLocks, serializeState } from '../src/chain/state.js';
 import { SNAPSHOT_DEPTH } from '../src/chain/genesis.js';
 import { parsePort } from './lib/cli.js';
 import { parseHelperResponse } from '../src/net/helperDiscovery.js';
 import { BROWSERCOIN_NETWORK } from '../src/net/network.js';
+import { EmailNotificationStore } from './emailNotifications.js';
 
 const PORT = parsePort(9000);
 const STALE_PEER_MS = 60_000;
@@ -100,6 +101,8 @@ const cheapLimiter = rateLimit({
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHAIN_FILE = path.join(__dirname, `chain-${PORT}.json`);
 const HELPERS_FILE = path.join(__dirname, `helpers-${PORT}.json`);
+const EMAIL_SUBS_FILE = path.join(__dirname, `email-subs-${PORT}.json`);
+const emailStore = new EmailNotificationStore(EMAIL_SUBS_FILE);
 
 // Tiered chain checkpoints (grandfather-father-son rotation). The server keeps
 // only one live chain file; these backups are point-in-time copies we can
@@ -157,6 +160,7 @@ function regenSnapshotCache(): void {
     hashHex: at.hashHex,
     accounts: serializeState(at.state),
     locks: serializeLocks(at.state),
+    extra: serializeExtra(at.state),
   });
   snapshotCache = { json, gz: gzipSync(Buffer.from(json)), height: at.height };
 }
@@ -571,8 +575,12 @@ const server = http.createServer(app);
 app.use(express.json({ limit: '2mb' }));
 app.use((_req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (_req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
   next();
 });
 
@@ -743,6 +751,47 @@ app.post('/block', heavyLimiter, async (req, res) => {
   }
 });
 
+app.get('/notifications/email', cheapLimiter, async (req, res) => {
+  await emailStore.load();
+  const address = typeof req.query.address === 'string' ? req.query.address : '';
+  if (!address) {
+    res.status(400).json({ error: 'address required' });
+    return;
+  }
+  res.json({ subscription: emailStore.get(address) ?? null });
+});
+
+app.post('/notifications/email', cheapLimiter, async (req, res) => {
+  try {
+    const body = req.body as { address?: string; email?: string; events?: unknown };
+    const sub = await emailStore.upsert(body.address ?? '', body.email ?? '', body.events);
+    res.json({ status: 'saved', subscription: sub });
+  } catch (e) {
+    res.status(400).json({ error: (e as Error).message });
+  }
+});
+
+app.put('/notifications/email', cheapLimiter, async (req, res) => {
+  try {
+    const body = req.body as { address?: string; email?: string; events?: unknown };
+    const sub = await emailStore.upsert(body.address ?? '', body.email ?? '', body.events);
+    res.json({ status: 'saved', subscription: sub });
+  } catch (e) {
+    res.status(400).json({ error: (e as Error).message });
+  }
+});
+
+app.delete('/notifications/email', cheapLimiter, async (req, res) => {
+  try {
+    const body = req.body as { address?: string };
+    const address = body.address ?? (typeof req.query.address === 'string' ? req.query.address : '');
+    const removed = await emailStore.remove(address);
+    res.json({ status: removed ? 'removed' : 'missing' });
+  } catch (e) {
+    res.status(400).json({ error: (e as Error).message });
+  }
+});
+
 app.get('/', cheapLimiter, (_req, res) => {
   res.type('text/plain').send(
     [
@@ -763,6 +812,7 @@ app.get('/', cheapLimiter, (_req, res) => {
       '  /block       — POST { block: <hex> }    submit a block',
       '  /mempool     — JSON list of pending tx hex',
       '  /txs         — POST { txs: [<hex>, …] } submit pending transactions',
+      '  /notifications/email — GET/POST/PUT/DELETE email notification preferences',
     ].join('\n'),
   );
 });
@@ -770,6 +820,7 @@ app.get('/', cheapLimiter, (_req, res) => {
 async function main(): Promise<void> {
   await loadChainFromDisk();
   await loadHelperRecordsFromDisk();
+  await emailStore.load();
   // Build the initial /snapshot cache off the restored chain (no-op below
   // SNAPSHOT_DEPTH). Synchronous here — the server isn't listening yet.
   try {

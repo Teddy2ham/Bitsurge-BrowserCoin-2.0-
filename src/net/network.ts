@@ -1,1 +1,1 @@
-export const BROWSERCOIN_NETWORK = 'browsercoin-pow-v5';
+export const BROWSERCOIN_NETWORK = 'bitsurge-pow-v1';
