@@ -1,11 +1,14 @@
 import { bytesToHex, compareBytes } from '../util/binary.js';
 import { MAX_MEMPOOL_TXS, MEMPOOL_TX_TTL_MS, MIN_FEE_PER_BYTE, TARGET_BLOCK_TIME_S } from './genesis.js';
-import { getAccount, getLock, getPendingFees, getPendingSurge, getShards, requiredGasFee, type State } from './state.js';
+import { getAccount, getLock, getPendingFees, getPendingShards, getPendingSurge, getShards, requiredGasFee, type State } from './state.js';
+import { quoteVaultPayout } from '../bitsurge/vault.js';
 import { evalScript, scriptHash } from './script.js';
 import {
   encodedTxLen,
+  isGasFreeAction,
   isLock,
   isRedeem,
+  isShardsOnlyClaim,
   redeemSighash,
   surgeDebit,
   txHash,
@@ -80,7 +83,13 @@ export class Mempool {
     const sErr = validateTxStructure(tx);
     if (sErr) return sErr;
 
-    const feeExempt = txKind(tx) === TxKind.Username || txKind(tx) === TxKind.Heartbeat;
+    const fromHex = isRedeem(tx) ? '' : bytesToHex(tx.from);
+    const shardsOnlyClaim = !isRedeem(tx) && isShardsOnlyClaim(
+      tx,
+      getPendingSurge(state, fromHex),
+      getPendingShards(state, fromHex),
+    );
+    const feeExempt = isGasFreeAction(tx) || shardsOnlyClaim;
     const feePerByte = tx.fee / BigInt(encodedTxLen(tx));
     if (!feeExempt && feePerByte < MIN_FEE_PER_BYTE) return 'fee too low';
     if (!isRedeem(tx) && !feeExempt && txKind(tx) !== TxKind.Transfer && txKind(tx) !== TxKind.Lock && tx.fee < requiredGasFee(state)) {
@@ -93,20 +102,32 @@ export class Mempool {
     if (isRedeem(tx)) return this.addRedeem(tx, state, feePerByte, hashHex, now);
 
     // Transfer / Lock: both debit `from` (amount + fee) and consume `nonce`.
-    const fromHex = bytesToHex(tx.from);
     const sender = getAccount(state, fromHex);
     // We allow nonces ≥ current expected (so a sender can queue a few ahead),
     // but cap how far ahead they can go to avoid memory pinning.
     if (tx.nonce < sender.nonce) return 'nonce too low';
     if (tx.nonce > sender.nonce + 16) return 'nonce too far ahead';
 
+    // A miner only needs one unconfirmed heartbeat. Extra heartbeats used to
+    // take fresh nonces every 45s; once 17 sat unmined, ClaimRewards failed
+    // with "nonce too far ahead". Keep a single pending heartbeat per sender.
+    if (txKind(tx) === TxKind.Heartbeat) {
+      for (const e of this.entries.values()) {
+        if (isRedeem(e.tx) || txKind(e.tx) !== TxKind.Heartbeat) continue;
+        if (bytesToHex(e.tx.from) !== fromHex) continue;
+        if (e.tx.nonce !== tx.nonce) return null;
+      }
+    }
+
     // Replace-by-fee: a sender may hold only ONE tx per nonce in the pool.
     // Block validation requires strictly sequential nonces, so two txs sharing a
     // (sender, nonce) can never both be mined — keep whichever pays more.
+    // Heartbeats refresh in place even when the fee stays 0.
     let replaced: MempoolEntry | null = null;
     for (const e of this.entries.values()) {
       if (!isRedeem(e.tx) && e.tx.nonce === tx.nonce && bytesToHex(e.tx.from) === fromHex) {
-        if (feePerByte <= e.feePerByte) return 'nonce already pending';
+        const heartbeatRefresh = txKind(tx) === TxKind.Heartbeat && txKind(e.tx) === TxKind.Heartbeat;
+        if (!heartbeatRefresh && feePerByte <= e.feePerByte) return 'nonce already pending';
         replaced = e;
         break;
       }
@@ -120,24 +141,40 @@ export class Mempool {
     // "pending" until the sender happened to top up — and a receiver watching
     // the explorer saw a pending payment that was never funded. The tx being
     // replaced by fee frees its own commitment again.
-    const committed = this.pendingDebitFor(fromHex, sender.nonce, replaced?.hashHex);
+    const committed = this.pendingDebitFor(fromHex, sender.nonce, replaced?.hashHex, state);
     const debit = surgeDebit(tx);
+    const vaultPayout = txKind(tx) === TxKind.VaultRedeem
+      ? quoteVaultPayout(state.vault, tx.amount)
+      : 0n;
     const claimCredit = txKind(tx) === TxKind.ClaimRewards
       ? getPendingSurge(state, fromHex)
       : txKind(tx) === TxKind.ClaimFees
         ? getPendingFees(state, fromHex)
-        : 0n;
-    if (sender.balance + claimCredit < committed + debit) {
+        : vaultPayout;
+    if (txKind(tx) === TxKind.VaultRedeem) {
+      if (getShards(state, fromHex) < tx.amount) return 'insufficient BitShards';
+      const walletPays = sender.balance >= committed + debit;
+      const payoutPays = sender.balance >= committed
+        && sender.balance + vaultPayout >= committed + tx.fee
+        && vaultPayout >= tx.fee;
+      if (!walletPays && !payoutPays) {
+        return vaultPayout < tx.fee && sender.balance < committed + debit
+          ? 'payout below gas fee'
+          : committed > 0n
+            ? 'insufficient balance (unconfirmed sends already committed)'
+            : 'insufficient balance';
+      }
+    } else if (sender.balance + claimCredit < committed + debit) {
       return committed > 0n ? 'insufficient balance (unconfirmed sends already committed)' : 'insufficient balance';
-    }
-    if (txKind(tx) === TxKind.VaultRedeem && getShards(state, fromHex) < tx.amount) {
-      return 'insufficient BitShards';
     }
 
     if (replaced) this.entries.delete(replaced.hashHex);
 
     const full = this.evictForRoom(feePerByte);
-    if (full) return full;
+    if (full) {
+      if (replaced) this.entries.set(replaced.hashHex, replaced);
+      return full;
+    }
     this.entries.set(hashHex, { tx, hashHex, feePerByte, receivedAt: now });
     return null;
   }
@@ -212,16 +249,64 @@ export class Mempool {
    * This is what makes "spendable" different from "balance": coins already
    * promised to a pending tx are gone even though the tip state still shows them.
    */
-  pendingDebitFor(addressHex: string, onChainNonce: number, excludeHashHex?: string): bigint {
+  pendingDebitFor(addressHex: string, onChainNonce: number, excludeHashHex?: string, state?: State): bigint {
+    if (state) {
+      const start = getAccount(state, addressHex).balance;
+      const end = this.projectedBalance(state, addressHex, excludeHashHex);
+      return end >= start ? 0n : start - end;
+    }
     let total = 0n;
     for (const e of this.entries.values()) {
       if (isRedeem(e.tx)) continue;
       if (e.hashHex === excludeHashHex) continue;
       if (e.tx.nonce < onChainNonce) continue;
       if (bytesToHex(e.tx.from) !== addressHex) continue;
-      total += surgeDebit(e.tx);
+      total += this.walletDebit(e.tx);
     }
     return total;
+  }
+
+  /** Wallet balance after applying this sender's mineable pending prefix. */
+  projectedBalance(state: State, addressHex: string, excludeHashHex?: string): bigint {
+    const start = getAccount(state, addressHex).balance;
+    const pending = this.senderEntries(addressHex, excludeHashHex);
+    if (pending.length === 0) return start;
+    const { keep } = this.mineablePrefix(state, addressHex, pending);
+    return this.balanceAfter(state, addressHex, keep);
+  }
+
+  /** Pending heartbeat for `addressHex`, if one is already queued. */
+  pendingHeartbeat(addressHex: string): Transaction | undefined {
+    for (const e of this.entries.values()) {
+      if (txKind(e.tx) === TxKind.Heartbeat && bytesToHex(e.tx.from) === addressHex) return e.tx;
+    }
+    return undefined;
+  }
+
+  private senderEntries(addressHex: string, excludeHashHex?: string): MempoolEntry[] {
+    const out: MempoolEntry[] = [];
+    for (const e of this.entries.values()) {
+      if (isRedeem(e.tx)) continue;
+      if (e.hashHex === excludeHashHex) continue;
+      if (bytesToHex(e.tx.from) !== addressHex) continue;
+      out.push(e);
+    }
+    return out;
+  }
+
+  /**
+   * BitSurge actually taken from the wallet. Claim and vault fees paid from a
+   * payout do not reduce spendable balance, so they are not committed here.
+   */
+  private walletDebit(tx: Transaction): bigint {
+    switch (txKind(tx)) {
+      case TxKind.ClaimRewards:
+      case TxKind.ClaimFees:
+      case TxKind.VaultRedeem:
+        return 0n;
+      default:
+        return surgeDebit(tx);
+    }
   }
 
   /**
@@ -241,16 +326,66 @@ export class Mempool {
     const acct = getAccount(state, senderHex);
     let expected = acct.nonce;
     let balance = acct.balance;
-    let pendingCredit = getPendingSurge(state, senderHex) + getPendingFees(state, senderHex);
+    let pendingSurge = getPendingSurge(state, senderHex);
+    let pendingFees = getPendingFees(state, senderHex);
+    let pendingShards = getPendingShards(state, senderHex);
+    let shards = getShards(state, senderHex);
+    let vault = { ...state.vault };
+    const minFee = requiredGasFee(state);
     let i = 0;
     for (; i < sorted.length; i++) {
       const e = sorted[i]!;
       const cost = surgeDebit(e.tx);
-      const claim = txKind(e.tx) === TxKind.ClaimRewards || txKind(e.tx) === TxKind.ClaimFees;
-      if (claim && balance < cost) {
-        if (e.tx.nonce !== expected || balance + pendingCredit < cost) break;
-        pendingCredit -= cost - balance;
-        balance = 0n;
+      if (txKind(e.tx) === TxKind.ClaimRewards) {
+        if (e.tx.nonce !== expected) break;
+        if (pendingSurge === 0n && pendingShards === 0n) break;
+        const shardsOnly = pendingSurge === 0n && pendingShards > 0n && e.tx.fee === 0n;
+        if (!shardsOnly && e.tx.fee < minFee) break;
+        let feeFromPending = false;
+        if (balance >= e.tx.fee) {
+          balance -= e.tx.fee;
+        } else if (pendingSurge >= e.tx.fee) {
+          feeFromPending = true;
+        } else {
+          break;
+        }
+        balance += feeFromPending ? pendingSurge - e.tx.fee : pendingSurge;
+        shards += pendingShards;
+        pendingSurge = 0n;
+        pendingShards = 0n;
+        expected += 1;
+        continue;
+      }
+      if (txKind(e.tx) === TxKind.ClaimFees) {
+        if (e.tx.nonce !== expected || pendingFees === 0n) break;
+        if (e.tx.fee < minFee) break;
+        if (balance >= e.tx.fee) {
+          balance = balance - e.tx.fee + pendingFees;
+        } else if (pendingFees >= e.tx.fee) {
+          balance += pendingFees - e.tx.fee;
+        } else {
+          break;
+        }
+        pendingFees = 0n;
+        expected += 1;
+        continue;
+      }
+      if (txKind(e.tx) === TxKind.VaultRedeem) {
+        if (e.tx.nonce !== expected || shards < e.tx.amount) break;
+        const payout = quoteVaultPayout(vault, e.tx.amount);
+        if (balance >= cost) {
+          balance = balance - cost + payout;
+        } else if (balance + payout >= cost && payout >= e.tx.fee) {
+          // Zero-balance redeem: gas comes out of the vault payout.
+          balance = balance + payout - e.tx.fee;
+        } else {
+          break;
+        }
+        shards -= e.tx.amount;
+        vault = {
+          reserve: vault.reserve - payout,
+          shardsBurned: vault.shardsBurned + e.tx.amount,
+        };
         expected += 1;
         continue;
       }
@@ -259,6 +394,37 @@ export class Mempool {
       expected += 1;
     }
     return { keep: sorted.slice(0, i), drop: sorted.slice(i) };
+  }
+
+  private balanceAfter(state: State, senderHex: string, keep: MempoolEntry[]): bigint {
+    const acct = getAccount(state, senderHex);
+    let balance = acct.balance;
+    let pendingSurge = getPendingSurge(state, senderHex);
+    let pendingFees = getPendingFees(state, senderHex);
+    let vault = { ...state.vault };
+    for (const e of keep) {
+      if (txKind(e.tx) === TxKind.ClaimRewards) {
+        if (balance >= e.tx.fee) balance = balance - e.tx.fee + pendingSurge;
+        else balance += pendingSurge - e.tx.fee;
+        pendingSurge = 0n;
+        continue;
+      }
+      if (txKind(e.tx) === TxKind.ClaimFees) {
+        if (balance >= e.tx.fee) balance = balance - e.tx.fee + pendingFees;
+        else balance += pendingFees - e.tx.fee;
+        pendingFees = 0n;
+        continue;
+      }
+      if (txKind(e.tx) === TxKind.VaultRedeem) {
+        const payout = quoteVaultPayout(vault, e.tx.amount);
+        if (balance >= e.tx.fee) balance = balance - e.tx.fee + payout;
+        else balance += payout - e.tx.fee;
+        vault = { reserve: vault.reserve - payout, shardsBurned: vault.shardsBurned + e.tx.amount };
+        continue;
+      }
+      balance -= surgeDebit(e.tx);
+    }
+    return balance;
   }
 
   /**
@@ -324,7 +490,7 @@ export class Mempool {
       bySender.get(k)!.push(e);
     }
 
-    const eligible: MempoolEntry[] = [];
+    const prefixes = new Map<string, MempoolEntry[]>();
     for (const [sender, list] of bySender) {
       let keep = this.mineablePrefix(state, sender, list).keep;
       // Pre-activation a Lock can't be mined; stop the prefix there so the
@@ -333,9 +499,10 @@ export class Mempool {
         const lockIdx = keep.findIndex((e) => isLock(e.tx));
         if (lockIdx >= 0) keep = keep.slice(0, lockIdx);
       }
-      eligible.push(...keep);
+      if (keep.length > 0) prefixes.set(sender, keep);
     }
 
+    const redeemEligible: MempoolEntry[] = [];
     if (scriptCtx?.scriptsActive) {
       for (const e of redeems) {
         const lock = getLock(state, bytesToHex(e.tx.lockId!));
@@ -347,28 +514,47 @@ export class Mempool {
           blockHeight: scriptCtx.blockHeight,
           blockMtp: scriptCtx.blockMtp,
         });
-        if (r.ok) eligible.push(e);
+        if (r.ok) redeemEligible.push(e);
       }
     }
 
-    // Greedily pack by fee-per-byte (preserve sender-internal order via stable sort).
-    eligible.sort((a, b) => {
-      if (a.feePerByte !== b.feePerByte) return a.feePerByte > b.feePerByte ? -1 : 1;
-      return a.tx.nonce - b.tx.nonce;
-    });
-
+    // Pack by fee-per-byte, but only ever emit a sender's next nonce. Sorting
+    // the whole pool by fee used to put a paid ClaimRewards ahead of an earlier
+    // zero-fee Heartbeat, apply failed, and the miner fell back to empty blocks.
     const picked: Transaction[] = [];
     const usedLocks = new Set<string>();
+    const cursor = new Map<string, number>();
     let bytesUsed = 0;
-    for (const e of eligible) {
-      if (isRedeem(e.tx)) {
-        const lid = bytesToHex(e.tx.lockId!);
-        if (usedLocks.has(lid)) continue; // never two redeems of one lock
-        usedLocks.add(lid);
+    while (true) {
+      let best: MempoolEntry | null = null;
+      let bestSender = '';
+      for (const [sender, keep] of prefixes) {
+        const i = cursor.get(sender) ?? 0;
+        if (i >= keep.length) continue;
+        const e = keep[i]!;
+        if (!best || e.feePerByte > best.feePerByte || (e.feePerByte === best.feePerByte && e.tx.nonce < best.tx.nonce)) {
+          best = e;
+          bestSender = sender;
+        }
       }
-      const sz = encodedTxLen(e.tx);
+      for (const e of redeemEligible) {
+        const lid = bytesToHex(e.tx.lockId!);
+        if (usedLocks.has(lid)) continue;
+        if (!best || e.feePerByte > best.feePerByte) {
+          best = e;
+          bestSender = '';
+        }
+      }
+      if (!best) break;
+      const sz = encodedTxLen(best.tx);
       if (bytesUsed + sz > maxBytes) break;
-      picked.push(e.tx);
+      if (isRedeem(best.tx)) {
+        usedLocks.add(bytesToHex(best.tx.lockId!));
+        redeemEligible.splice(redeemEligible.indexOf(best), 1);
+      } else {
+        cursor.set(bestSender, (cursor.get(bestSender) ?? 0) + 1);
+      }
+      picked.push(best.tx);
       bytesUsed += sz;
     }
     return picked;

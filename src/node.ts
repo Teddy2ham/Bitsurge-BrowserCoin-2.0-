@@ -1,7 +1,7 @@
 import { Blockchain } from './chain/blockchain.js';
 import { Mempool } from './chain/mempool.js';
-import { signTx, signLock, signAction, lockIdOf, redeemSighash, TxKind, type Transaction } from './chain/transaction.js';
-import { requiredGasFee } from './chain/state.js';
+import { signTx, signLock, signAction, lockIdOf, redeemSighash, isGasFreeAction, TxKind, type Transaction } from './chain/transaction.js';
+import { quoteVaultPayout } from './bitsurge/vault.js';
 import { scriptHash } from './chain/script.js';
 import { hashlockSigScript } from './chain/scriptBuild.js';
 import { sign as signMessage } from './crypto/keys.js';
@@ -20,6 +20,10 @@ import {
   deserializeState,
   getAccount,
   getLock,
+  getPendingShards,
+  getPendingSurge,
+  getShards,
+  requiredGasFee,
   serializeState,
   serializeLocks,
   serializeExtra,
@@ -955,9 +959,8 @@ export class Node {
    * sending the same coins twice, so the send form gates on this instead.
    */
   mySpendable(): bigint {
-    const acct = getAccount(this.chain.tipState, this.wallet.address);
-    const committed = this.mempool.pendingDebitFor(this.wallet.address, acct.nonce);
-    return acct.balance > committed ? acct.balance - committed : 0n;
+    const projected = this.mempool.projectedBalance(this.chain.tipState, this.wallet.address);
+    return projected > 0n ? projected : 0n;
   }
 
   myNonce(): number {
@@ -1003,7 +1006,10 @@ export class Node {
   }
 
   submitAction(partial: Omit<Transaction, 'signature' | 'from' | 'nonce' | 'fee' | 'to'> & { fee?: bigint; to?: Uint8Array }): string | null {
-    const fee = partial.fee ?? this.currentGasFee();
+    const fee = partial.fee ?? this.defaultActionFee(partial);
+    const pendingHeartbeat = partial.kind === TxKind.Heartbeat
+      ? this.mempool.pendingHeartbeat(this.wallet.address)
+      : undefined;
     const tx = signAction(
       {
         ...partial,
@@ -1011,11 +1017,35 @@ export class Node {
         to: partial.to ?? new Uint8Array(32),
         amount: partial.amount ?? 0n,
         fee,
-        nonce: this.myNonce(),
+        nonce: pendingHeartbeat ? pendingHeartbeat.nonce : this.myNonce(),
       },
       this.wallet.privateKey,
     );
     return this.submit(tx);
+  }
+
+  /**
+   * Username, heartbeat, and pool join/leave are gas-free. A shards-only
+   * ClaimRewards is also zero-fee so a miner with no BitSurge can claim
+   * BitShards and later pay vault gas from the redeem payout.
+   */
+  private defaultActionFee(partial: { kind?: TxKind; fee?: bigint }): bigint {
+    const kind = partial.kind ?? TxKind.Transfer;
+    if (isGasFreeAction({ kind } as Transaction)) return 0n;
+    if (kind === TxKind.ClaimRewards) {
+      const pendingS = getPendingSurge(this.chain.tipState, this.wallet.address);
+      const pendingH = getPendingShards(this.chain.tipState, this.wallet.address);
+      if (pendingS === 0n && pendingH > 0n) return 0n;
+    }
+    return this.currentGasFee();
+  }
+
+  /** True when a VaultRedeem would take gas out of the vault payout. */
+  vaultRedeemPaysGasFromPayout(amount: bigint): boolean {
+    const fee = this.currentGasFee();
+    if (this.mySpendable() >= fee) return false;
+    return quoteVaultPayout(this.chain.tipState.vault, amount) >= fee
+      && getShards(this.chain.tipState, this.wallet.address) >= amount;
   }
 
   /** Shared broadcast tail for a built script tx. */

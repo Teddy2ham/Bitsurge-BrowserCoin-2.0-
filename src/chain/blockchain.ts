@@ -8,6 +8,7 @@ import {
   type BlockHeader,
 } from './block.js';
 import { blockWork, checkPoW, medianTimePast, nextDifficulty } from './consensus.js';
+import { minerMultiplier } from './state.js';
 import {
   DIFFICULTY_WINDOW,
   GENESIS,
@@ -375,8 +376,14 @@ export class Blockchain {
     const mtp = medianTimePast(this.getRecentHeaders(MTP_WINDOW, parentHashHex));
     if (mtp > 0 && header.timestamp <= mtp) return 'timestamp not above median-time-past';
 
-    // PoW.
-    if (!opts.skipPoW && !(await checkPoW(header))) return 'PoW invalid';
+    // PoW. Header difficulty stays the network ASERT target; a miner's
+    // stake/uptime multiplier eases that target deterministically from parent state.
+    if (!opts.skipPoW) {
+      const boost = parent.state
+        ? minerMultiplier(parent.state, bytesToHex(header.miner), header.timestamp)
+        : 1_000_000n;
+      if (!(await checkPoW(header, boost))) return 'PoW invalid';
+    }
 
     // txRoot must match the supplied tx list.
     const expectedTxRoot = computeTxRoot(transactions);

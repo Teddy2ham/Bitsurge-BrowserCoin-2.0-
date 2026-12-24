@@ -1,6 +1,8 @@
 import { loadServerLists } from '../net/servers.js';
 import type { State } from '../chain/state.js';
 import { getPendingFees, getPendingShards, getPendingSurge } from '../chain/state.js';
+import type { KeyPair } from '../crypto/keys.js';
+import { signEmailAuth } from './emailAuth.js';
 import { preferredPoolId, poolDisplayName } from './pools.js';
 
 const PREFS_KEY = 'bitsurge:notify-prefs';
@@ -68,27 +70,33 @@ function apiBase(): string {
   return loadServerLists().api[0] ?? 'http://localhost:9000';
 }
 
-export async function fetchEmailSubscription(address: string): Promise<{ email: string } | null> {
+export async function fetchEmailSubscription(wallet: KeyPair): Promise<{ subscribed: boolean } | null> {
   try {
-    const res = await fetch(`${apiBase()}/notifications/email?address=${encodeURIComponent(address)}`);
+    const auth = signEmailAuth(wallet, { action: 'lookup' });
+    const res = await fetch(`${apiBase()}/notifications/email/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(auth),
+    });
     if (!res.ok) return null;
-    const data = await res.json() as { subscription?: { email?: string } | null };
-    return data.subscription?.email ? { email: data.subscription.email } : null;
+    const data = await res.json() as { subscription?: { subscribed?: boolean } | null };
+    return data.subscription?.subscribed ? { subscribed: true } : null;
   } catch {
     return null;
   }
 }
 
 export async function saveEmailSubscription(
-  address: string,
+  wallet: KeyPair,
   email: string,
   events: NotifyEventPrefs,
 ): Promise<string | null> {
   try {
+    const auth = signEmailAuth(wallet, { action: 'subscribe', email });
     const res = await fetch(`${apiBase()}/notifications/email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address, email, events }),
+      body: JSON.stringify({ email, events, ...auth }),
     });
     const data = await res.json() as { error?: string };
     if (!res.ok) return data.error ?? 'could not save email preferences';
@@ -98,12 +106,13 @@ export async function saveEmailSubscription(
   }
 }
 
-export async function removeEmailSubscription(address: string): Promise<string | null> {
+export async function removeEmailSubscription(wallet: KeyPair): Promise<string | null> {
   try {
+    const auth = signEmailAuth(wallet, { action: 'unsubscribe' });
     const res = await fetch(`${apiBase()}/notifications/email`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address }),
+      body: JSON.stringify(auth),
     });
     const data = await res.json() as { error?: string };
     if (!res.ok) return data.error ?? 'could not remove email preferences';

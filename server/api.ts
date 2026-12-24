@@ -44,6 +44,7 @@ import { parsePort } from './lib/cli.js';
 import { parseHelperResponse } from '../src/net/helperDiscovery.js';
 import { BROWSERCOIN_NETWORK } from '../src/net/network.js';
 import { EmailNotificationStore } from './emailNotifications.js';
+import { verifyWalletAuth } from './walletAuth.mjs';
 
 const PORT = parsePort(9000);
 const STALE_PEER_MS = 60_000;
@@ -751,21 +752,44 @@ app.post('/block', heavyLimiter, async (req, res) => {
   }
 });
 
-app.get('/notifications/email', cheapLimiter, async (req, res) => {
+function requireEmailAuth(
+  input: Record<string, unknown>,
+  expected: { action: string; email?: string; kind?: string },
+): { ok: true; address: string } | { ok: false; status: number; error: string } {
+  const auth = verifyWalletAuth(input, expected);
+  if (!auth.ok) return { ok: false, status: 401, error: auth.error };
+  return auth;
+}
+
+app.get('/notifications/email', cheapLimiter, async (_req, res) => {
+  res.status(401).json({ error: 'wallet signature required' });
+});
+
+app.post('/notifications/email/lookup', cheapLimiter, async (req, res) => {
   await emailStore.load();
-  const address = typeof req.query.address === 'string' ? req.query.address : '';
-  if (!address) {
-    res.status(400).json({ error: 'address required' });
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const auth = requireEmailAuth(body, { action: 'lookup' });
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
     return;
   }
-  res.json({ subscription: emailStore.get(address) ?? null });
+  const sub = emailStore.get(auth.address);
+  res.json({
+    subscription: sub ? { subscribed: true, events: sub.events } : null,
+  });
 });
 
 app.post('/notifications/email', cheapLimiter, async (req, res) => {
   try {
-    const body = req.body as { address?: string; email?: string; events?: unknown };
-    const sub = await emailStore.upsert(body.address ?? '', body.email ?? '', body.events);
-    res.json({ status: 'saved', subscription: sub });
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email : '';
+    const auth = requireEmailAuth(body, { action: 'subscribe', email });
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const sub = await emailStore.upsert(auth.address, email, body.events);
+    res.json({ status: 'saved', subscription: { subscribed: true, events: sub.events } });
   } catch (e) {
     res.status(400).json({ error: (e as Error).message });
   }
@@ -773,9 +797,15 @@ app.post('/notifications/email', cheapLimiter, async (req, res) => {
 
 app.put('/notifications/email', cheapLimiter, async (req, res) => {
   try {
-    const body = req.body as { address?: string; email?: string; events?: unknown };
-    const sub = await emailStore.upsert(body.address ?? '', body.email ?? '', body.events);
-    res.json({ status: 'saved', subscription: sub });
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email : '';
+    const auth = requireEmailAuth(body, { action: 'subscribe', email });
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const sub = await emailStore.upsert(auth.address, email, body.events);
+    res.json({ status: 'saved', subscription: { subscribed: true, events: sub.events } });
   } catch (e) {
     res.status(400).json({ error: (e as Error).message });
   }
@@ -783,9 +813,13 @@ app.put('/notifications/email', cheapLimiter, async (req, res) => {
 
 app.delete('/notifications/email', cheapLimiter, async (req, res) => {
   try {
-    const body = req.body as { address?: string };
-    const address = body.address ?? (typeof req.query.address === 'string' ? req.query.address : '');
-    const removed = await emailStore.remove(address);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const auth = requireEmailAuth(body, { action: 'unsubscribe' });
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const removed = await emailStore.remove(auth.address);
     res.json({ status: removed ? 'removed' : 'missing' });
   } catch (e) {
     res.status(400).json({ error: (e as Error).message });
