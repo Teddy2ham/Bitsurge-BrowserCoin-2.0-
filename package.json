@@ -9,6 +9,7 @@
     "dev:local": "vite --mode localhelpers",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "start": "node server/host.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "server:api": "tsx server/api.ts --port 9000",

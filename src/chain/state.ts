@@ -25,6 +25,12 @@ import { applyRedeem as applyVaultRedeem, initialVault, type VaultState } from '
 import { distributeBitShards } from '../bitsurge/shards.js';
 import { allocateValidatorFeePool } from '../bitsurge/validatorFees.js';
 import { poolFeeAmount } from '../bitsurge/pools.js';
+import {
+  effectiveHashrate,
+  nextMiningStreak,
+  totalMultiplierMicro,
+  type MiningStreak,
+} from '../bitsurge/hashrate.js';
 
 export interface Account {
   balance: bigint;
@@ -88,6 +94,7 @@ export interface State {
   pools: Map<string, PoolMembership>;
   validators: ValidatorLockup[];
   heartbeats: Map<string, { height: number; poolId: number; hashrate: bigint; shares: number }>;
+  miningStreaks: Map<string, MiningStreak>;
   vault: VaultState;
   /** Dedicated 50% validator share of gas fees, separate from the BitShards vault. */
   validatorFeePool: bigint;
@@ -121,6 +128,7 @@ export function emptyState(): State {
     pools: new Map(),
     validators: [],
     heartbeats: new Map(),
+    miningStreaks: new Map(),
     vault: initialVault(),
     validatorFeePool: 0n,
     chat: [],
@@ -152,6 +160,28 @@ export function getShards(state: State, address: string): bigint {
   return state.shards.get(address) ?? 0n;
 }
 
+export function lockedSurgeOf(state: State, address: string, now?: number): bigint {
+  return state.validators
+    .filter((v) => v.owner === address && (now === undefined || v.unlockTime > now))
+    .reduce((s, v) => s + v.amount, 0n);
+}
+
+export function streakDaysOf(state: State, address: string): number {
+  return state.miningStreaks.get(address)?.streak ?? 0;
+}
+
+export function minerMultiplier(state: State, address: string, now?: number): bigint {
+  return totalMultiplierMicro(lockedSurgeOf(state, address, now), streakDaysOf(state, address));
+}
+
+export function minerEffectiveHashrate(state: State, address: string, baseHashrate: bigint, now?: number): bigint {
+  return effectiveHashrate(baseHashrate, lockedSurgeOf(state, address, now), streakDaysOf(state, address));
+}
+
+function touchMiningStreak(state: State, address: string, timestamp: number): void {
+  state.miningStreaks.set(address, nextMiningStreak(state.miningStreaks.get(address), timestamp));
+}
+
 function cloneMapBig(src: Map<string, bigint>): Map<string, bigint> {
   return new Map(src);
 }
@@ -165,6 +195,8 @@ export function cloneState(s: State): State {
   for (const [k, v] of s.pools) pools.set(k, { ...v });
   const heartbeats = new Map<string, { height: number; poolId: number; hashrate: bigint; shares: number }>();
   for (const [k, v] of s.heartbeats) heartbeats.set(k, { ...v });
+  const miningStreaks = new Map<string, MiningStreak>();
+  for (const [k, v] of s.miningStreaks) miningStreaks.set(k, { ...v });
   const history = new Map<string, RewardHistory>();
   for (const [k, v] of s.history) history.set(k, { ...v });
   return {
@@ -179,6 +211,7 @@ export function cloneState(s: State): State {
     pools,
     validators: s.validators.map((v) => ({ ...v })),
     heartbeats,
+    miningStreaks,
     vault: { ...s.vault },
     validatorFeePool: s.validatorFeePool,
     chat: s.chat.map((c) => ({ ...c })),
@@ -205,6 +238,7 @@ export interface ExtraStateSnapshot {
   pools: [string, number, number, number][];
   validators: [string, string, string, number, number][];
   heartbeats: [string, number, number, string, number][];
+  miningStreaks?: [string, number, number][];
   vaultReserve: string;
   shardsBurned: string;
   validatorFeePool: string;
@@ -247,6 +281,7 @@ export function serializeExtra(s: State): ExtraStateSnapshot {
     pools: [...s.pools.entries()].map(([k, v]) => [k, v.poolId, v.joinTime, v.shares]),
     validators: s.validators.map((v) => [v.id, v.owner, v.amount.toString(), v.days, v.unlockTime]),
     heartbeats: [...s.heartbeats.entries()].map(([k, v]) => [k, v.height, v.poolId, v.hashrate.toString(), v.shares]),
+    miningStreaks: [...s.miningStreaks.entries()].map(([k, v]) => [k, v.lastDay, v.streak]),
     vaultReserve: s.vault.reserve.toString(),
     shardsBurned: s.vault.shardsBurned.toString(),
     validatorFeePool: s.validatorFeePool.toString(),
@@ -282,6 +317,9 @@ export function deserializeState(rows: StateRow[], lockRows: LockRow[] = [], ext
   for (const row of extra.heartbeats) {
     const [k, height, poolId, hashrate, shares] = row;
     state.heartbeats.set(k, { height, poolId, hashrate: BigInt(hashrate ?? '0'), shares: shares ?? 1 });
+  }
+  for (const [k, lastDay, streak] of extra.miningStreaks ?? []) {
+    state.miningStreaks.set(k, { lastDay, streak });
   }
   state.vault = { reserve: BigInt(extra.vaultReserve), shardsBurned: BigInt(extra.shardsBurned) };
   state.validatorFeePool = BigInt(extra.validatorFeePool ?? '0');
@@ -361,6 +399,10 @@ function extraRoot(state: State): Uint8Array {
   for (const k of [...state.heartbeats.keys()].sort()) {
     const hb = state.heartbeats.get(k)!;
     parts.push(hexToFixed32(k), u32be(hb.height), u32be(hb.poolId), u64be(hb.hashrate), u32be(hb.shares));
+  }
+  for (const k of [...state.miningStreaks.keys()].sort()) {
+    const st = state.miningStreaks.get(k)!;
+    parts.push(hexToFixed32(k), u32be(st.lastDay), u32be(st.streak));
   }
   for (const n of state.recentTxCounts) parts.push(u32be(n));
   return sha256(concat(...parts));
@@ -646,6 +688,7 @@ function applyAction(state: State, tx: Transaction, ctx: ApplyContext): string |
         hashrate: tx.hashrate ?? 0n,
         shares: tx.shares ?? 1,
       });
+      touchMiningStreak(state, fromHex, ts);
       if (mem) {
         mem.shares += 1;
         state.pools.set(fromHex, mem);
@@ -697,7 +740,7 @@ function creditHistory(state: State, address: string, amount: bigint, poolId: nu
   state.history.set(address, h);
 }
 
-function activeMiners(state: State, height: number, minerHex: string): { address: string; hashrate: bigint }[] {
+function activeMiners(state: State, height: number, minerHex: string, now?: number): { address: string; hashrate: bigint }[] {
   const map = new Map<string, bigint>();
   map.set(minerHex, 1n);
   for (const [addr, hb] of state.heartbeats) {
@@ -705,7 +748,10 @@ function activeMiners(state: State, height: number, minerHex: string): { address
       map.set(addr, hb.hashrate > 0n ? hb.hashrate : 1n);
     }
   }
-  return [...map.entries()].map(([address, hashrate]) => ({ address, hashrate }));
+  return [...map.entries()].map(([address, hashrate]) => ({
+    address,
+    hashrate: minerEffectiveHashrate(state, address, hashrate, now),
+  }));
 }
 
 function unlockExpiredValidators(state: State, timestamp: number): void {
@@ -794,14 +840,21 @@ export function applyBlockTxs(
     }
     const distributable = reward - fee;
     const members = [...state.pools.entries()].filter(([, m]) => m.poolId === membership.poolId);
-    const totalShares = members.reduce((s, [, m]) => s + Math.max(m.shares, 1), 0);
-    let paid = 0n;
     members.sort((a, b) => a[0].localeCompare(b[0]));
+    const weights = members.map(([addr, m]) => {
+      const hb = state.heartbeats.get(addr);
+      const base = hb && hb.hashrate > 0n ? hb.hashrate : BigInt(Math.max(m.shares, 1));
+      const weight = minerEffectiveHashrate(state, addr, base, ts);
+      return weight > 0n ? weight : 1n;
+    });
+    const totalShares = weights.reduce((s, w) => s + w, 0n);
+    let paid = 0n;
     for (let i = 0; i < members.length; i++) {
       const [addr, m] = members[i]!;
+      const weight = weights[i]!;
       const share = i === members.length - 1
         ? distributable - paid
-        : (distributable * BigInt(Math.max(m.shares, 1))) / BigInt(totalShares);
+        : (distributable * weight) / totalShares;
       bump(state.pendingSurge, addr, share);
       creditHistory(state, addr, share, membership.poolId);
       paid += share;
@@ -815,7 +868,8 @@ export function applyBlockTxs(
     creditHistory(state, minerHex, reward, 0);
   }
 
-  const miners = activeMiners(state, height, minerHex);
+  touchMiningStreak(state, minerHex, ctx.blockTimestamp ?? 0);
+  const miners = activeMiners(state, height, minerHex, ctx.blockTimestamp ?? 0);
   const shardPayouts = distributeBitShards(height, miners);
   for (const [addr, share] of shardPayouts) bump(state.pendingShards, addr, share);
 

@@ -378,4 +378,120 @@ describe('BitSurge fee-exempt actions', () => {
     expect(mp.add(leave, state)).toBeNull();
     expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
   });
+
+  it('keeps a long heartbeat session from pushing ClaimRewards past the nonce window', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.pendingSurge.set(alice.address, 355n * COIN);
+    state.pendingShards.set(alice.address, 35_500n * COIN);
+    const mp = new Mempool();
+    for (let i = 0; i < 20; i++) {
+      const pending = mp.pendingHeartbeat(alice.address);
+      const hb = signAction(
+        {
+          kind: TxKind.Heartbeat,
+          from: alice.publicKey,
+          to: new Uint8Array(32),
+          amount: 0n,
+          fee: 0n,
+          nonce: pending ? pending.nonce : mp.nextNonceFor(alice.address, 0),
+          poolId: 0,
+          hashrate: BigInt(i + 1),
+          shares: 1,
+        },
+        alice.privateKey,
+      );
+      expect(mp.add(hb, state)).toBeNull();
+    }
+    expect(mp.size()).toBe(1);
+    expect(mp.nextNonceFor(alice.address, 0)).toBe(1);
+
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimRewards,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: requiredGasFee(state),
+        nonce: mp.nextNonceFor(alice.address, 0),
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(claim, state)).toBeNull();
+    const picked = mp.selectForBlock(state, BIG_BUDGET);
+    expect(picked.map((tx) => tx.nonce)).toEqual([0, 1]);
+  });
+
+  it('admits a zero-fee PoolJoin while a payout-funded ClaimRewards is still pending', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.pendingSurge.set(alice.address, 355n * COIN);
+    const mp = new Mempool();
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimRewards,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: requiredGasFee(state),
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(claim, state)).toBeNull();
+    expect(mp.pendingDebitFor(alice.address, 0, undefined, state)).toBe(0n);
+
+    const join = signAction(
+      {
+        kind: TxKind.PoolJoin,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 1,
+        poolId: 1,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(join, state)).toBeNull();
+    const picked = mp.selectForBlock(state, BIG_BUDGET);
+    expect(picked).toHaveLength(2);
+    expect(picked.map((tx) => tx.nonce).sort((a, b) => a - b)).toEqual([0, 1]);
+  });
+
+  it('mines a paid ClaimRewards after an earlier zero-fee Heartbeat', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.pendingSurge.set(alice.address, 5n * COIN);
+    const mp = new Mempool();
+    const hb = signAction(
+      {
+        kind: TxKind.Heartbeat,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 0,
+        poolId: 0,
+        hashrate: 10n,
+        shares: 1,
+      },
+      alice.privateKey,
+    );
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimRewards,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: requiredGasFee(state),
+        nonce: 1,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(hb, state)).toBeNull();
+    expect(mp.add(claim, state)).toBeNull();
+    const picked = mp.selectForBlock(state, BIG_BUDGET);
+    expect(picked.map((tx) => tx.nonce)).toEqual([0, 1]);
+  });
 });

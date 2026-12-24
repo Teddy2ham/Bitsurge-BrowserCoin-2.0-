@@ -2,9 +2,8 @@ import type { Blockchain } from '../chain/blockchain.js';
 import { computeTxRoot, encodeHeader, type Block, type BlockHeader } from '../chain/block.js';
 import { MAX_BLOCK_BYTES } from '../chain/genesis.js';
 import type { Mempool } from '../chain/mempool.js';
-import { applyBlockTxs, cloneState, stateRoot } from '../chain/state.js';
-import { compactToTarget } from '../util/binary.js';
-import { bytesToHex } from '../util/binary.js';
+import { applyBlockTxs, cloneState, minerMultiplier, stateRoot } from '../chain/state.js';
+import { bytesToHex, compactToTarget } from '../util/binary.js';
 import type { PublicKey } from '../crypto/keys.js';
 
 export type ControlMode = 'auto' | 'manual';
@@ -87,7 +86,8 @@ type WorkerOom = { type: 'oom' };
 type WorkerOut = WorkerSolved | WorkerHashrate | WorkerExhausted | WorkerOom;
 
 export function maxMinerWorkers(): number {
-  return (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1;
+  const hw = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1;
+  return Math.max(1, Math.min(2, hw));
 }
 
 /**
@@ -621,7 +621,9 @@ export class MinerController {
     this.status.attemptCount++;
     this.emit();
 
-    const target = compactToTarget(difficulty);
+    const boost = minerMultiplier(this.chain.tipState, bytesToHex(this.minerAddress), timestamp);
+    let target = compactToTarget(difficulty);
+    if (boost > 1_000_000n) target = (target * boost) / 1_000_000n;
     const targetHex = target.toString(16).padStart(64, '0');
     const headerBytes = encodeHeader(header);
 
@@ -641,7 +643,5 @@ export class MinerController {
         throttle: this.status.throttle,
       });
     }
-
-    void bytesToHex; // keep import for future stats
   }
 }

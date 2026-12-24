@@ -959,9 +959,8 @@ export class Node {
    * sending the same coins twice, so the send form gates on this instead.
    */
   mySpendable(): bigint {
-    const acct = getAccount(this.chain.tipState, this.wallet.address);
-    const committed = this.mempool.pendingDebitFor(this.wallet.address, acct.nonce);
-    return acct.balance > committed ? acct.balance - committed : 0n;
+    const projected = this.mempool.projectedBalance(this.chain.tipState, this.wallet.address);
+    return projected > 0n ? projected : 0n;
   }
 
   myNonce(): number {
@@ -1008,6 +1007,9 @@ export class Node {
 
   submitAction(partial: Omit<Transaction, 'signature' | 'from' | 'nonce' | 'fee' | 'to'> & { fee?: bigint; to?: Uint8Array }): string | null {
     const fee = partial.fee ?? this.defaultActionFee(partial);
+    const pendingHeartbeat = partial.kind === TxKind.Heartbeat
+      ? this.mempool.pendingHeartbeat(this.wallet.address)
+      : undefined;
     const tx = signAction(
       {
         ...partial,
@@ -1015,7 +1017,7 @@ export class Node {
         to: partial.to ?? new Uint8Array(32),
         amount: partial.amount ?? 0n,
         fee,
-        nonce: this.myNonce(),
+        nonce: pendingHeartbeat ? pendingHeartbeat.nonce : this.myNonce(),
       },
       this.wallet.privateKey,
     );

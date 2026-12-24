@@ -109,9 +109,13 @@ function asertTarget(
  * Uses memory-hard Argon2id (not the block-ID sha256). One verify costs
  * ~40–125 ms on a laptop — acceptable since blocks arrive every ~150 s.
  */
-export async function checkPoW(header: BlockHeader): Promise<boolean> {
-  const target = compactToTarget(header.difficulty);
+export async function checkPoW(header: BlockHeader, multiplierMicro = 1_000_000n): Promise<boolean> {
+  let target = compactToTarget(header.difficulty);
   if (target <= 0n || target > MAX_TARGET) return false;
+  if (multiplierMicro > 1_000_000n) {
+    target = (target * multiplierMicro) / 1_000_000n;
+    if (target > MAX_TARGET) target = MAX_TARGET;
+  }
   const h = await powHash(encodeHeader(header));
   return hashMeetsTarget(h, target);
 }
