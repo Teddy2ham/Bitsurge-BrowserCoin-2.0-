@@ -1,3 +1,5 @@
+import type { KeyPair } from '../crypto/keys.js';
+import { signEmailAuth } from './emailAuth.js';
 import type { NotifyEventPrefs } from './notifications.js';
 
 const CLIENT_WINDOW_MS = 60_000;
@@ -29,18 +31,21 @@ export function emailEnabledForKind(kind: 'win' | 'claim' | 'unlock', events: No
 }
 
 export async function sendAlertEmail(input: {
+  wallet: KeyPair;
   email: string;
-  address: string;
   kind: 'test' | 'win' | 'claim' | 'unlock';
-  title: string;
-  body: string;
 }): Promise<string | null> {
   if (input.kind !== 'test' && !clientEmailRateLimitOk()) return 'email alerts are rate limited, try again shortly';
   try {
+    const auth = signEmailAuth(input.wallet, { action: 'alert', email: input.email, kind: input.kind });
     const res = await fetch('/api/alerts/email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        email: input.email,
+        kind: input.kind,
+        ...auth,
+      }),
     });
     const data = await res.json() as { error?: string };
     if (!res.ok) return data.error ?? 'could not send email alert';

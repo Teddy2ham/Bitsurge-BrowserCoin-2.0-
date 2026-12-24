@@ -128,11 +128,9 @@ function watchNotifications(): void {
     const kind = alertKindForTitle(event.title);
     if (prefs.email && kind && emailEnabledForKind(kind, prefs.events)) {
       void sendAlertEmail({
+        wallet: node.wallet,
         email: prefs.email,
-        address: node.wallet.address,
         kind,
-        title: event.title,
-        body: event.body,
       });
     }
   }
@@ -902,8 +900,8 @@ async function openWallet(): Promise<void> {
   const n = ensureNode();
   const qr = await QRCode.toString(n.wallet.address, { type: 'svg', margin: 1, color: { dark: '#121212', light: '#ffffff' } });
   const prefs = loadNotifyPrefs();
-  const remote = await fetchEmailSubscription(n.wallet.address);
-  const emailValue = remote?.email || prefs.email;
+  await fetchEmailSubscription(n.wallet);
+  const emailValue = prefs.email;
   const back = modal(`
     <div class="wallet-modal">
       <h2>WALLET</h2>
@@ -969,7 +967,7 @@ async function openWallet(): Promise<void> {
     }
     saveNotifyPrefs(next);
     if (next.email) {
-      await saveEmailSubscription(n.wallet.address, next.email, next.events);
+      await saveEmailSubscription(n.wallet, next.email, next.events);
     }
     status.textContent = 'Preferences saved.';
   });
@@ -981,11 +979,9 @@ async function openWallet(): Promise<void> {
     }
     status.textContent = 'Sending test email…';
     const err = await sendAlertEmail({
+      wallet: n.wallet,
       email,
-      address: n.wallet.address,
       kind: 'test',
-      title: 'BitSurge test email',
-      body: 'Your BitSurge email alerts are connected.',
     });
     status.textContent = err ?? 'Test email sent.';
   });
@@ -994,7 +990,7 @@ async function openWallet(): Promise<void> {
     next.email = '';
     saveNotifyPrefs(next);
     back.querySelector<HTMLInputElement>('[data-pref-email]')!.value = '';
-    const err = await removeEmailSubscription(n.wallet.address);
+    const err = await removeEmailSubscription(n.wallet);
     status.textContent = err ?? 'Email subscription removed.';
   });
 }

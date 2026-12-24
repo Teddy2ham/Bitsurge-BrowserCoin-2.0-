@@ -5,8 +5,6 @@ export function rateLimitOk(key: string, max: number, now?: number): boolean;
 export function resetAlertRateLimits(): void;
 export function renderAlertEmail(input: {
   kind: string;
-  title?: string;
-  body?: string;
   address?: string | null;
 }): { subject: string; text: string; html: string };
 export function dispatchAlert(

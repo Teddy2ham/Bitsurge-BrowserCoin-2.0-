@@ -1,6 +1,15 @@
+import { verifyWalletAuth } from './walletAuth.mjs';
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ADDRESS_RE = /^[0-9a-f]{64}$/i;
 const KINDS = new Set(['test', 'win', 'claim', 'unlock']);
+
+const ALERT_COPY = {
+  test: { title: 'BitSurge test email', body: 'Your BitSurge email alerts are connected.' },
+  win: { title: 'BitSurge block reward', body: 'You won a block reward. Claim it from Profile.' },
+  claim: { title: 'BitSurge rewards ready', body: 'New BitSurge, BitShards, or validator fees are waiting to be claimed.' },
+  unlock: { title: 'Validator unlock', body: 'Locked BitSurge principal has returned to your wallet.' },
+};
 
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_PER_EMAIL = 5;
@@ -44,12 +53,14 @@ export function resetAlertRateLimits() {
   hits.clear();
 }
 
-export function renderAlertEmail({ kind, title, body, address }) {
-  const heading = title || (kind === 'test' ? 'BitSurge test email' : 'BitSurge alert');
+export function renderAlertEmail({ kind, address }) {
+  const copy = ALERT_COPY[kind] ?? ALERT_COPY.test;
+  const heading = copy.title;
+  const body = copy.body;
   const text = [
     heading,
     '',
-    body || 'This is a BitSurge email alert.',
+    body,
     '',
     address ? `Wallet: ${address}` : '',
     'Open BitSurge to review your wallet, mining, and claims.',
@@ -60,7 +71,7 @@ export function renderAlertEmail({ kind, title, body, address }) {
     <div style="max-width:560px;margin:0 auto;padding:28px 22px;">
       <div style="font-family:'Bebas Neue',Arial,sans-serif;letter-spacing:0.08em;color:#ef831a;font-size:28px;">BITSURGE</div>
       <h1 style="font-family:'Bebas Neue',Arial,sans-serif;font-weight:400;color:#ffcc80;">${escapeHtml(heading)}</h1>
-      <p style="line-height:1.5;color:#f2f2f2;">${escapeHtml(body || 'This is a BitSurge email alert.')}</p>
+      <p style="line-height:1.5;color:#f2f2f2;">${escapeHtml(body)}</p>
       ${address ? `<p style="color:#f2a55d;word-break:break-all;">Wallet: ${escapeHtml(address)}</p>` : ''}
       <p style="color:#cfcfcf;">Open BitSurge to review your wallet, mining, and claims.</p>
     </div>
@@ -82,11 +93,14 @@ export async function dispatchAlert(input, opts = {}) {
   const ip = opts.ip ?? 'unknown';
 
   const email = normalizeEmail(input?.email);
-  const address = input?.address ? normalizeAddress(input.address) : null;
+  const address = normalizeAddress(input?.address);
   const kind = String(input?.kind ?? '');
   if (!email) return { status: 400, body: { error: 'invalid email' } };
-  if (input?.address && !address) return { status: 400, body: { error: 'invalid wallet address' } };
+  if (!address) return { status: 400, body: { error: 'invalid wallet address' } };
   if (!KINDS.has(kind)) return { status: 400, body: { error: 'invalid alert kind' } };
+
+  const auth = verifyWalletAuth(input, { action: 'alert', email, kind }, now);
+  if (!auth.ok) return { status: 401, body: { error: auth.error } };
 
   if (!emailProviderConfigured(env)) {
     return { status: 503, body: { error: 'Email provider not configured yet' } };
@@ -96,12 +110,7 @@ export async function dispatchAlert(input, opts = {}) {
     return { status: 429, body: { error: 'rate limit exceeded' } };
   }
 
-  const rendered = renderAlertEmail({
-    kind,
-    title: typeof input.title === 'string' ? input.title.slice(0, 120) : undefined,
-    body: typeof input.body === 'string' ? input.body.slice(0, 500) : undefined,
-    address,
-  });
+  const rendered = renderAlertEmail({ kind, address });
 
   const res = await fetchImpl('https://api.resend.com/emails', {
     method: 'POST',

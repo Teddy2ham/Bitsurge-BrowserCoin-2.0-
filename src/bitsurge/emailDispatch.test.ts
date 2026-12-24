@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateKeyPair } from '../crypto/keys.js';
 import {
   alertKindForTitle,
   clientEmailRateLimitOk,
@@ -38,12 +39,15 @@ describe('client email dispatch', () => {
   it('posts to the alert endpoint and surfaces provider errors', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Email provider not configured yet' }), { status: 503 })));
     const err = await sendAlertEmail({
+      wallet: generateKeyPair(),
       email: 'miner@example.com',
-      address: 'ab'.repeat(32),
       kind: 'test',
-      title: 'BitSurge test email',
-      body: 'Test',
     });
     expect(err).toBe('Email provider not configured yet');
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body.signature).toMatch(/^[0-9a-f]{128}$/);
+    expect(body.title).toBeUndefined();
+    expect(body.body).toBeUndefined();
   });
 });
