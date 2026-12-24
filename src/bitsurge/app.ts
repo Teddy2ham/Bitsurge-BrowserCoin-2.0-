@@ -465,10 +465,43 @@ function shellHtml(): string {
   </div>`;
 }
 
+function focusedField(): { selector: string; start: number | null; end: number | null } | null {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLInputElement)) return null;
+  const selector = el.hasAttribute('data-vault-amount')
+    ? '[data-vault-amount]'
+    : el.hasAttribute('data-val-amount')
+      ? '[data-val-amount]'
+      : el.hasAttribute('data-chat-text')
+        ? '[data-chat-text]'
+        : null;
+  if (!selector) return null;
+  return { selector, start: el.selectionStart, end: el.selectionEnd };
+}
+
 function render(): void {
   const root = document.getElementById('app')!;
+  const vaultAmount = document.querySelector<HTMLInputElement>('[data-vault-amount]')?.value;
+  const valAmount = document.querySelector<HTMLInputElement>('[data-val-amount]')?.value;
+  const chatText = document.querySelector<HTMLInputElement>('[data-chat-text]')?.value;
+  const focus = focusedField();
   root.innerHTML = view === 'landing' ? landingHtml() : shellHtml();
   bind(root);
+  const vaultInput = document.querySelector<HTMLInputElement>('[data-vault-amount]');
+  if (vaultInput && vaultAmount !== undefined) vaultInput.value = vaultAmount;
+  const valInput = document.querySelector<HTMLInputElement>('[data-val-amount]');
+  if (valInput && valAmount !== undefined) valInput.value = valAmount;
+  const chatInput = document.querySelector<HTMLInputElement>('[data-chat-text]');
+  if (chatInput && chatText !== undefined) chatInput.value = chatText;
+  if (focus) {
+    const input = document.querySelector<HTMLInputElement>(focus.selector);
+    if (input) {
+      input.focus();
+      if (focus.start !== null && focus.end !== null) {
+        try { input.setSelectionRange(focus.start, focus.end); } catch { /* number inputs may not support selection */ }
+      }
+    }
+  }
   updateVaultPreview();
 }
 
