@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Blockchain } from './blockchain.js';
 import { generateKeyPair, type KeyPair } from '../crypto/keys.js';
-import { deserializeState, getAccount, serializeState, stateRoot } from './state.js';
+import { deserializeState, getAccount, restoreState, serializeState, stateRoot } from './state.js';
 import { computeTxRoot, hashHeader, type Block, type BlockHeader } from './block.js';
 import { GENESIS, GENESIS_DIFFICULTY_COMPACT, GENESIS_TIMESTAMP, TARGET_BLOCK_TIME_S } from './genesis.js';
 import { bytesToHex, compareBytes } from '../util/binary.js';
@@ -56,7 +56,7 @@ describe('header-only seeding (fast sync)', () => {
       blocks.push(blk);
     }
     const at = chain.snapshotAt(3)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
 
     const fresh = await seedFromHeaders(blocks, 3, anchorState);
 
@@ -90,7 +90,7 @@ describe('header-only seeding (fast sync)', () => {
     expect(fresh.height).toBe(0);
 
     const at = chain.snapshotAt(3)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
     expect(fresh.seedAnchor(blocks[2]!.header, anchorState)).toBeNull();
     expect(fresh.height).toBe(3);
     expect(bytesToHex(fresh.tip.hash)).toBe(at.hashHex);
@@ -110,7 +110,7 @@ describe('header-only seeding (fast sync)', () => {
     const a = generateKeyPair();
     const { chain, blocks } = await buildChain(3, a);
     const at = chain.snapshotAt(2)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
     const fresh = await seedFromHeaders(blocks, 2, anchorState);
     expect(fresh.bodylessCount).toBe(2); // heights 1 (header) + 2 (anchor)
 
@@ -160,7 +160,7 @@ describe('header-only seeding (fast sync)', () => {
     const c = generateKeyPair();
     const { chain, blocks } = await buildChain(3, a);
     const at = chain.snapshotAt(3)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
     const fresh = await seedFromHeaders(blocks, 3, anchorState);
 
     // Build a competing block at height 3 whose parent is the bodyless header 2.
@@ -179,7 +179,7 @@ describe('header-only seeding (fast sync)', () => {
     const a = generateKeyPair();
     const { chain, blocks } = await buildChain(2, a);
     const at = chain.snapshotAt(2)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
     const fresh = await seedFromHeaders(blocks, 2, anchorState);
     expect(fresh.bodylessCount).toBe(2);
 

@@ -40,7 +40,7 @@ import {
 } from '../chain/block.js';
 import { GENESIS, MAX_FUTURE_TIME_S, MTP_WINDOW, SANDGLASS2_ANCHOR_HEIGHT } from '../chain/genesis.js';
 import { medianTimePast, nextDifficulty } from '../chain/consensus.js';
-import { deserializeState, stateRoot, type LockRow, type StateRow } from '../chain/state.js';
+import { deserializeState, stateRoot, type ExtraStateSnapshot, type LockRow, type StateRow } from '../chain/state.js';
 import { bytesToHex, compareBytes, hexToBytes } from '../util/binary.js';
 import { noteFailure, noteSuccess, readJsonCapped } from './apiFanout.js';
 import { BROWSERCOIN_NETWORK } from './network.js';
@@ -81,6 +81,7 @@ export interface FastSyncPersistData {
   headerBytes: Uint8Array;
   accounts: StateRow[];
   locks: LockRow[];
+  extra?: ExtraStateSnapshot;
 }
 
 export interface FastSyncDeps {
@@ -124,6 +125,7 @@ interface SnapshotWire {
   hashHex: string;
   accounts: StateRow[];
   locks?: LockRow[];
+  extra?: ExtraStateSnapshot;
 }
 
 export function fastSyncEligible(localHeight: number, serverHeight: number): boolean {
@@ -264,7 +266,7 @@ export async function attemptFastSync(
   // Headers ABOVE the anchor are deliberately NOT seeded — the tail arrives as
   // full blocks via the normal pull, and a pre-seeded header would make
   // addBlock's hash-dedup silently swallow the real body.
-  const state = deserializeState(snap.accounts, snap.locks ?? []);
+  const state = deserializeState(snap.accounts, snap.locks ?? [], snap.extra);
   for (let i = 0; i < anchorIdx; i++) {
     const err = deps.chain.seedHeader(headers[i]!);
     if (err) {
@@ -289,6 +291,7 @@ export async function attemptFastSync(
         headerBytes,
         accounts: snap.accounts,
         locks: snap.locks ?? [],
+        extra: snap.extra,
       });
     } catch (e) {
       console.warn('[fastSync] persist failed (reload will re-sync):', (e as Error).message);
@@ -378,7 +381,7 @@ async function fetchSnapshot(
         noteFailure(base); // claims a block we've proven isn't canonical
         continue;
       }
-      const state = deserializeState(body.accounts, body.locks ?? []);
+      const state = deserializeState(body.accounts, body.locks ?? [], body.extra);
       if (compareBytes(stateRoot(state), headers[body.height - 1]!.stateRoot) !== 0) {
         noteFailure(base); // state doesn't hash to the PoW-committed root
         continue;

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Blockchain } from './blockchain.js';
-import { buildBlock, emptyMine } from './testutil.js';
+import { buildBlock, emptyMine, fundWallet } from './testutil.js';
 import {
   applyBlockTxs,
   emptyState,
@@ -299,16 +299,14 @@ describe('script tx: end-to-end mined lock → redeem', () => {
     const bob = generateKeyPair();
     const chain = new Blockchain();
 
-    // Block 1: fund the miner with a coinbase reward.
-    await chain.addBlock(await emptyMine(chain, miner.publicKey));
+    await fundWallet(chain, miner);
     const minerStart = getAccount(chain.tipState, miner.address).balance;
     expect(minerStart).toBeGreaterThan(0n);
 
-    // Block 2: miner locks 10 BRC under a hash lock.
     const preimage = new TextEncoder().encode('mined-secret');
     const rs = hashLockScript(preimage);
     const lock = signLock(
-      { from: miner.publicKey, to: ZERO32, amount: 10n * COIN, fee: 0n, nonce: 0, scriptHash: sha256(rs) },
+      { from: miner.publicKey, to: ZERO32, amount: 1n * COIN, fee: 0n, nonce: getAccount(chain.tipState, miner.address).nonce, scriptHash: sha256(rs) },
       miner.privateKey,
     );
     const lockId = lockIdOf(lock);
@@ -316,11 +314,11 @@ describe('script tx: end-to-end mined lock → redeem', () => {
     expect(getLock(chain.tipState, bytesToHex(lockId))).toBeDefined();
 
     // Block 3: anyone with the preimage redeems to bob.
-    const redeem = makeRedeem({ lockId, to: bob.publicKey, amount: 10n * COIN, fee: 0n, redeemScript: rs, witness: [preimage] });
+    const redeem = makeRedeem({ lockId, to: bob.publicKey, amount: 1n * COIN, fee: 0n, redeemScript: rs, witness: [preimage] });
     expect(await chain.addBlock(await buildBlock(chain, miner.publicKey, [redeem]))).toBeNull();
 
     expect(getLock(chain.tipState, bytesToHex(lockId))).toBeUndefined();
-    expect(getAccount(chain.tipState, bob.address).balance).toBe(10n * COIN);
+    expect(getAccount(chain.tipState, bob.address).balance).toBe(1n * COIN);
   });
 
   it('split simulation: a script block valid post-fork is rejected when the fork is inactive', async () => {
@@ -328,14 +326,12 @@ describe('script tx: end-to-end mined lock → redeem', () => {
     const chain = new Blockchain();
 
     // Pre-fork history (empty block) validates the same regardless of activation.
-    const block1 = await emptyMine(chain, miner.publicKey);
-    expect(await chain.addBlock(block1)).toBeNull();
+    await fundWallet(chain, miner);
 
-    // Build a valid lock block while scripts are active.
     const preimage = new TextEncoder().encode('s');
     const rs = hashLockScript(preimage);
     const lock = signLock(
-      { from: miner.publicKey, to: ZERO32, amount: 10n * COIN, fee: 0n, nonce: 0, scriptHash: sha256(rs) },
+      { from: miner.publicKey, to: ZERO32, amount: 1n * COIN, fee: 0n, nonce: getAccount(chain.tipState, miner.address).nonce, scriptHash: sha256(rs) },
       miner.privateKey,
     );
     const lockBlock = await buildBlock(chain, miner.publicKey, [lock]);

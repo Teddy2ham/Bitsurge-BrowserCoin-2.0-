@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Blockchain } from './blockchain.js';
 import { generateKeyPair } from '../crypto/keys.js';
-import { getAccount } from './state.js';
+import { getPendingSurge } from './state.js';
 import { hashHeader, type Block } from './block.js';
 import { blockReward } from './genesis.js';
 import { bytesToHex } from '../util/binary.js';
@@ -39,7 +39,7 @@ describe('rolling state pruning', () => {
     expect(chain.snapshotAt(3)).toBeNull();
 
     // Tip state stays usable and correct.
-    expect(getAccount(chain.tipState, a.address).balance).toBe(
+    expect(getPendingSurge(chain.tipState, a.address)).toBe(
       [1, 2, 3, 4, 5, 6].reduce((s, h) => s + blockReward(h), 0n),
     );
 

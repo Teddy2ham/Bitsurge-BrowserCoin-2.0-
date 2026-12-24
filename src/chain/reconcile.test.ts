@@ -3,7 +3,8 @@ import { Blockchain } from './blockchain.js';
 import { Mempool } from './mempool.js';
 import { signTx, txHash } from './transaction.js';
 import { generateKeyPair } from '../crypto/keys.js';
-import { buildBlock, emptyMine } from './testutil.js';
+import { buildBlock, emptyMine, fundWallet } from './testutil.js';
+import { getAccount } from './state.js';
 import { bytesToHex } from '../util/binary.js';
 
 /**
@@ -35,11 +36,9 @@ describe('mempool ↔ chain reconciliation (no lost txs)', () => {
     const alice = generateKeyPair();
     const bob = generateKeyPair();
 
-    // Fund alice, then queue a transfer in the mempool.
-    const h1 = await emptyMine(chain, alice.publicKey);
-    await chain.addBlock(h1);
+    await fundWallet(chain, alice);
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: getAccount(chain.tipState, alice.address).nonce },
       alice.privateKey,
     );
     expect(mp.add(tx, chain.tipState)).toBeNull();
@@ -58,29 +57,27 @@ describe('mempool ↔ chain reconciliation (no lost txs)', () => {
     const bob = generateKeyPair();
     const minerB = generateKeyPair();
 
-    // Fund alice at h1, then extend the canonical chain to height 3 (empty).
-    const h1 = await emptyMine(chain, alice.publicKey);
-    await chain.addBlock(h1);
+    await fundWallet(chain, alice);
+    const fundedHeight = chain.height;
     await chain.addBlock(await emptyMine(chain, minerB.publicKey));
     await chain.addBlock(await emptyMine(chain, minerB.publicKey));
-    expect(chain.height).toBe(3);
+    const tipAfter = chain.height;
 
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: getAccount(chain.tipState, alice.address).nonce },
       alice.privateKey,
     );
     expect(mp.add(tx, chain.tipState)).toBeNull();
     const txHex = bytesToHex(txHash(tx));
 
-    // Build a SHORTER fork from h1 that contains the tx — it loses fork choice
-    // (height 2 < 3), so the tip never moves to it and the tx must stay pooled.
     const sandbox = new Blockchain();
-    await sandbox.addBlock(h1);
+    const prefix = [...chain.iterateCanonical()].map((cb) => cb.block).filter((b) => b.header.height > 0 && b.header.height <= fundedHeight).sort((a, b) => a.header.height - b.header.height);
+    for (const b of prefix) expect(await sandbox.addBlock(b)).toBeNull();
     const forkWithTx = await buildBlock(sandbox, minerB.publicKey, [tx]);
     const err = await chain.addBlock(forkWithTx);
-    expect(err).toBeNull();        // accepted as a fork…
-    expect(chain.height).toBe(3);  // …but not canonical
-    expect(mp.has(txHex)).toBe(true); // so the tx is NOT lost from the mempool
+    expect(err).toBeNull();
+    expect(chain.height).toBe(tipAfter);
+    expect(mp.has(txHex)).toBe(true);
   });
 
   it('restores displaced txs to the mempool on a reorg', async () => {
@@ -90,35 +87,31 @@ describe('mempool ↔ chain reconciliation (no lost txs)', () => {
     const bob = generateKeyPair();
     const minerB = generateKeyPair();
 
-    // Fund alice at h1.
-    const h1 = await emptyMine(chain, alice.publicKey);
-    await chain.addBlock(h1);
+    await fundWallet(chain, alice);
+    const fundedHeight = chain.height;
 
-    // Branch A: a height-2 block that confirms alice's tx (becomes the tip).
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: getAccount(chain.tipState, alice.address).nonce },
       alice.privateKey,
     );
     mp.add(tx, chain.tipState);
     const a2 = await buildBlock(chain, alice.publicKey, [tx]);
     await chain.addBlock(a2);
     const txHex = bytesToHex(txHash(tx));
-    expect(chain.height).toBe(2);
-    expect(mp.has(txHex)).toBe(false); // confirmed on branch A → evicted
+    expect(mp.has(txHex)).toBe(false);
 
-    // Branch B: a heavier (height-3) branch from h1 WITHOUT the tx. Submitting
-    // it triggers a reorg that displaces a2 — the tx must come back to pending.
     const sandbox = new Blockchain();
-    await sandbox.addBlock(h1);
+    const prefix = [...chain.iterateCanonical()].map((cb) => cb.block).filter((b) => b.header.height > 0 && b.header.height <= fundedHeight).sort((a, b) => a.header.height - b.header.height);
+    for (const b of prefix) expect(await sandbox.addBlock(b)).toBeNull();
     const b2 = await emptyMine(sandbox, minerB.publicKey);
     await sandbox.addBlock(b2);
     const b3 = await emptyMine(sandbox, minerB.publicKey);
     await sandbox.addBlock(b3);
 
-    await chain.addBlock(b2); // height 2, equal work → tip stays on a2
+    await chain.addBlock(b2);
     expect(mp.has(txHex)).toBe(false);
-    await chain.addBlock(b3); // height 3 → reorg onto branch B
-    expect(chain.height).toBe(3);
-    expect(mp.has(txHex)).toBe(true); // displaced tx restored — not lost
+    await chain.addBlock(b3);
+    expect(chain.height).toBe(fundedHeight + 2);
+    expect(mp.has(txHex)).toBe(true);
   });
 });

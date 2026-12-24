@@ -4,9 +4,9 @@ import { Mempool } from './mempool.js';
 import { blockReward, COIN, MAX_MONEY } from './genesis.js';
 import { signTx, validateTxStructure } from './transaction.js';
 import { generateKeyPair } from '../crypto/keys.js';
-import { getAccount } from './state.js';
+import { getAccount, getPendingSurge, requiredGasFee } from './state.js';
 import { checkPoW } from './consensus.js';
-import { buildBlock, emptyMine } from './testutil.js';
+import { buildBlock, emptyMine, fundWallet } from './testutil.js';
 
 describe('blockchain', () => {
   it('starts at genesis with height 0', () => {
@@ -23,7 +23,8 @@ describe('blockchain', () => {
     expect(err).toBeNull();
     expect(chain.height).toBe(1);
     const acct = getAccount(chain.tipState, miner.address);
-    expect(acct.balance).toBe(blockReward(1));
+    expect(acct.balance).toBe(0n);
+    expect(getPendingSurge(chain.tipState, miner.address)).toBe(blockReward(1));
     expect(acct.nonce).toBe(0);
   });
 
@@ -46,12 +47,10 @@ describe('blockchain', () => {
     const miner = generateKeyPair();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    // Mine a block crediting Alice.
-    const b1 = await emptyMine(chain, alice.publicKey);
-    await chain.addBlock(b1);
+    await fundWallet(chain, alice);
 
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce: getAccount(chain.tipState, alice.address).nonce },
       alice.privateKey,
     );
     const b2 = await buildBlock(chain, miner.publicKey, [tx]);
@@ -65,22 +64,21 @@ describe('blockchain', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    // Mine block to fund Alice.
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
-    const reward = blockReward(1);
+    await fundWallet(chain, alice);
+    const funded = getAccount(chain.tipState, alice.address).balance;
+    const nonce = getAccount(chain.tipState, alice.address).nonce;
 
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 10n * COIN, fee: 100n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 100n, nonce },
       alice.privateKey,
     );
     await chain.addBlock(await buildBlock(chain, alice.publicKey, [tx]));
 
     const aliceAcct = getAccount(chain.tipState, alice.address);
     const bobAcct = getAccount(chain.tipState, bob.address);
-    // Alice paid amount + fee, but earned both block rewards + fee.
-    expect(bobAcct.balance).toBe(10n * COIN);
-    expect(aliceAcct.balance).toBe(reward + blockReward(2) - 10n * COIN);
-    expect(aliceAcct.nonce).toBe(1);
+    expect(bobAcct.balance).toBe(1n * COIN);
+    expect(aliceAcct.balance).toBe(funded - 1n * COIN - 100n);
+    expect(aliceAcct.nonce).toBe(nonce + 1);
   });
 
   it('rejects double-spend (replayed nonce)', async () => {
@@ -88,14 +86,14 @@ describe('blockchain', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
+    const nonce = getAccount(chain.tipState, alice.address).nonce;
 
     const tx = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce },
       alice.privateKey,
     );
     await chain.addBlock(await buildBlock(chain, alice.publicKey, [tx]));
-    // Alice's nonce is now 1. Replaying nonce 0 must fail.
     await expect(buildBlock(chain, alice.publicKey, [tx])).rejects.toThrow(/bad nonce/);
   });
 
@@ -149,12 +147,12 @@ describe('blockchain', () => {
     const alice = generateKeyPair();
     const eve = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
 
     // Eve claims to be Alice but signs with her own key. State apply doesn't check
     // signatures (that's the chain's job) so buildBlock will successfully PoW a block.
     const forged = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n * COIN, fee: 0n, nonce: getAccount(chain.tipState, alice.address).nonce },
       eve.privateKey,
     );
     const block = await buildBlock(chain, alice.publicKey, [forged]);
@@ -169,17 +167,16 @@ describe('mempool', () => {
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     const carol = generateKeyPair();
-    // Fund alice & bob with empty mines.
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
-    await chain.addBlock(await emptyMine(chain, bob.publicKey));
+    await fundWallet(chain, alice);
+    await fundWallet(chain, bob);
 
     const mp = new Mempool();
     const txLow = signTx(
-      { from: alice.publicKey, to: carol.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: carol.publicKey, amount: 1n, fee: 200n, nonce: getAccount(chain.tipState, alice.address).nonce },
       alice.privateKey,
     );
     const txHigh = signTx(
-      { from: bob.publicKey, to: carol.publicKey, amount: 1n, fee: 5000n, nonce: 0 },
+      { from: bob.publicKey, to: carol.publicKey, amount: 1n, fee: 5000n, nonce: getAccount(chain.tipState, bob.address).nonce },
       bob.privateKey,
     );
     expect(mp.add(txLow, chain.tipState)).toBeNull();
@@ -194,11 +191,12 @@ describe('mempool', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
+    const startNonce = getAccount(chain.tipState, alice.address).nonce;
 
-    // Land a tx so Alice's nonce moves to 1.
+    // Land a tx so Alice's nonce moves forward.
     const tx0 = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: startNonce },
       alice.privateKey,
     );
     await chain.addBlock(await buildBlock(chain, alice.publicKey, [tx0]));
@@ -213,11 +211,12 @@ describe('mempool', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
 
     // Simulate a wallet sending 5 txs before any confirms: each new tx takes
     // its nonce from nextNonceFor (on-chain nonce + what's already pending).
     const mp = new Mempool();
+    const baseNonce = getAccount(chain.tipState, alice.address).nonce;
     for (let i = 0; i < 5; i++) {
       const nonce = mp.nextNonceFor(alice.address, getAccount(chain.tipState, alice.address).nonce);
       const tx = signTx(
@@ -231,7 +230,7 @@ describe('mempool', () => {
     // All five are nonce-contiguous (0..4) → all selectable in one block.
     const picked = mp.selectForBlock(chain.tipState, 1024 * 1024);
     expect(picked.length).toBe(5);
-    expect(picked.map((t) => t.nonce).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+    expect(picked.map((t) => t.nonce).sort((a, b) => a - b)).toEqual([baseNonce, baseNonce + 1, baseNonce + 2, baseNonce + 3, baseNonce + 4]);
 
     // And the block they form actually validates (sequential nonces).
     const block = await buildBlock(chain, alice.publicKey, picked);
@@ -242,15 +241,16 @@ describe('mempool', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
+    const nonce = getAccount(chain.tipState, alice.address).nonce;
 
     const mp = new Mempool();
     const cheap = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce },
       alice.privateKey,
     );
     const pricier = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 2n, fee: 5000n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 2n, fee: 5000n, nonce },
       alice.privateKey,
     );
     expect(mp.add(cheap, chain.tipState)).toBeNull();
@@ -267,22 +267,22 @@ describe('mempool', () => {
     const chain = new Blockchain();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
-    await chain.addBlock(await emptyMine(chain, alice.publicKey));
+    await fundWallet(chain, alice);
+    const nonce = getAccount(chain.tipState, alice.address).nonce;
 
     const mp = new Mempool();
     const pending = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 1n, fee: 200n, nonce },
       alice.privateKey,
     );
     expect(mp.add(pending, chain.tipState)).toBeNull();
 
-    // A *different* tx confirms Alice's nonce 0 on-chain (e.g. mined elsewhere).
     const confirmed = signTx(
-      { from: alice.publicKey, to: bob.publicKey, amount: 7n, fee: 200n, nonce: 0 },
+      { from: alice.publicKey, to: bob.publicKey, amount: 7n, fee: 200n, nonce },
       alice.privateKey,
     );
     expect(await chain.addBlock(await buildBlock(chain, alice.publicKey, [confirmed]))).toBeNull();
-    expect(getAccount(chain.tipState, alice.address).nonce).toBe(1);
+    expect(getAccount(chain.tipState, alice.address).nonce).toBe(nonce + 1);
 
     // The still-pending nonce-0 tx is now dead; pruneUnminable evicts it.
     expect(mp.pruneUnminable(chain.tipState)).toBe(1);

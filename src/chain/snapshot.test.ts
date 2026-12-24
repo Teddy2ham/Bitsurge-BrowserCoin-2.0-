@@ -4,6 +4,7 @@ import { generateKeyPair, type KeyPair } from '../crypto/keys.js';
 import {
   deserializeState,
   getAccount,
+  restoreState,
   serializeState,
   stateRoot,
 } from './state.js';
@@ -109,7 +110,7 @@ describe('state snapshot restore', () => {
     const at = chain.snapshotAt(2);
     expect(at).not.toBeNull();
     expect(at!.height).toBe(2);
-    const anchorState = deserializeState(serializeState(at!.state));
+    const anchorState = restoreState(at!.state);
     // Integrity: the serialized state must hash to the anchor block's stateRoot.
     const anchorBlock = blocks[1]!; // height 2
     expect(compareBytes(stateRoot(anchorState), anchorBlock.header.stateRoot)).toBe(0);
@@ -170,7 +171,7 @@ describe('state snapshot restore', () => {
     const { chain, blocks } = await buildChain(4, a); // heights 1..4 by a
 
     const at = chain.snapshotAt(2)!;
-    const anchorState = deserializeState(serializeState(at.state));
+    const anchorState = restoreState(at.state);
     const fresh = await seedFromSnapshot(blocks, 2, at.hashHex, anchorState);
     expect(fresh.height).toBe(4);
 
@@ -192,7 +193,7 @@ describe('state snapshot restore', () => {
 
     expect(fresh.height).toBe(5);
     expect(bytesToHex(fresh.tip.hash)).toBe(bytesToHex(hashHeader(fork[2]!.header)));
-    expect(getAccount(fresh.tipState, c.address).balance).toBe(
+    expect(fresh.tipState.pendingSurge.get(c.address)).toBe(
       blockReward(3) + blockReward(4) + blockReward(5),
     );
   });

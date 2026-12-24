@@ -38,7 +38,7 @@ export async function buildBlock(
 
   const scriptCtx = chain.nextBlockScriptContext();
   const sim = cloneState(chain.tipState);
-  const err = applyBlockTxs(sim, height, miner, txs, scriptCtx);
+  const err = applyBlockTxs(sim, height, miner, txs, { ...scriptCtx, blockTimestamp: timestamp });
   if (err) throw new Error('test buildBlock apply failed: ' + err);
 
   const baseHeader: BlockHeader = {
@@ -68,6 +68,42 @@ export async function buildBlock(
 
 export function emptyMine(chain: Blockchain, miner: Uint8Array, timestampOverride?: number): Promise<Block> {
   return buildBlock(chain, miner, [], timestampOverride);
+}
+
+/** Mine `blocks` empty blocks, then claim pending rewards into spendable balance. */
+export async function fundWallet(
+  chain: Blockchain,
+  miner: { publicKey: Uint8Array; privateKey: Uint8Array; address: string },
+  blocks = 1,
+): Promise<void> {
+  for (let i = 0; i < blocks; i++) {
+    const b = await emptyMine(chain, miner.publicKey);
+    const err = await chain.addBlock(b);
+    if (err) throw new Error('fundWallet mine failed: ' + err);
+  }
+  await claimPending(chain, miner);
+}
+
+/** Mine a claim tx so pending BitSurge/BitShards become spendable balance. */
+export async function claimPending(chain: Blockchain, miner: { publicKey: Uint8Array; privateKey: Uint8Array; address: string }): Promise<void> {
+  const { signAction, TxKind } = await import('./transaction.js');
+  const { getAccount, requiredGasFee } = await import('./state.js');
+  const fee = requiredGasFee(chain.tipState);
+  const nonce = getAccount(chain.tipState, miner.address).nonce;
+  const tx = signAction(
+    {
+      kind: TxKind.ClaimRewards,
+      from: miner.publicKey,
+      to: new Uint8Array(32),
+      amount: 0n,
+      fee,
+      nonce,
+    },
+    miner.privateKey,
+  );
+  const b = await buildBlock(chain, miner.publicKey, [tx]);
+  const err = await chain.addBlock(b);
+  if (err) throw new Error('claimPending failed: ' + err);
 }
 
 export { stateRoot };

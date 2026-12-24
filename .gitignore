@@ -9,6 +9,7 @@ server/dist
 server/chain.json
 server/chain-*.json
 server/helpers-*.json
+server/email-subs-*.json
 server/backups-*/
 .claude
 *.stackdump

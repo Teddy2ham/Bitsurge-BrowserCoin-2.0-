@@ -3,124 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0a0b14" />
-    <title>BrowserCoin: a cryptocurrency that lives in your browser</title>
-    <!-- The root URL is now a readable page rather than a node dashboard, so it
-         is worth describing properly: this is what search results and Discord
-         link previews show. -->
-    <meta name="description" content="BrowserCoin is a proof-of-work cryptocurrency whose nodes are browser tabs. No premine, no presale, no market: every coin exists because someone's CPU mined it." />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="BrowserCoin" />
-    <meta property="og:title" content="BrowserCoin: a cryptocurrency that lives in your browser" />
-    <meta property="og:description" content="Open a tab and your browser becomes a full node. No premine, no presale, no market. 21,000,000 supply, CPU-mineable proof-of-work, MIT licensed." />
-    <meta property="og:image" content="https://browsercoin.org/logo.png" />
-    <meta property="og:url" content="https://browsercoin.org/" />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="BrowserCoin: a cryptocurrency that lives in your browser" />
-    <meta name="twitter:description" content="Open a tab and your browser becomes a full node. No premine, no presale, no market." />
-    <meta name="twitter:image" content="https://browsercoin.org/logo.png" />
-    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-    <link rel="icon" type="image/png" href="/logo.png" />
-    <link rel="apple-touch-icon" href="/logo.png" />
+    <meta name="theme-color" content="#121212" />
+    <title>BitSurge</title>
+    <meta name="description" content="BitSurge is a browser-mined cryptocurrency with simulated proof of work, pools, validators, and an on-chain BitShards vault." />
+    <link rel="icon" type="image/png" href="/bitsurge/app-icon.png" />
+    <link rel="apple-touch-icon" href="/bitsurge/app-icon.png" />
   </head>
   <body>
-    <!-- Starts hidden: the overlay belongs to the app routes, and `/` runs no
-         node at all. main.ts raises it only once a node is actually syncing
-         behind a route that needs one. -->
-    <div class="sync-overlay hidden" data-sync-overlay>
-      <div class="sync-card">
-        <img class="sync-logo" src="/logo.png" alt="BrowserCoin" />
-        <h2 class="sync-title" data-sync-title>Syncing the chain</h2>
-        <p class="sync-sub" data-sync-sub>Verifying blocks. This only happens on fresh tabs, reloads are instant.</p>
-        <div class="sync-bar"><div class="sync-bar-fill" data-sync-bar></div></div>
-        <div class="sync-meta" data-sync-meta>local 0 / server -</div>
-        <div class="sync-phase" data-sync-phase>preparing</div>
-        <button class="sync-dismiss" data-sync-dismiss hidden>Continue in background</button>
-        <details class="advanced sync-advanced" data-sync-advanced hidden>
-          <summary>Advanced</summary>
-          <p class="sync-advanced-note">More cores verify the chain faster but use more memory and CPU. Takes effect immediately.</p>
-          <label class="sync-advanced-label">Verification cores: <span data-sync-vcores>4</span> <span class="muted">/ <span data-sync-vmax>?</span></span></label>
-          <input type="range" min="1" max="1" value="1" step="1" class="slider" data-sync-vslider />
-        </details>
-      </div>
-    </div>
-
-    <header class="topbar">
-      <div class="brand">
-        <img class="brand-mark" src="/logo.png" alt="BrowserCoin logo" />
-        <div>
-          <div class="brand-name">BrowserCoin</div>
-          <div class="brand-tagline">a cryptocurrency that lives in your browser</div>
-        </div>
-      </div>
-      <!-- Tabs marked `data-app-tab` drive a node and stay hidden for a
-           first-time visitor, who gets a four-tab site to read. main.ts reveals
-           them once a wallet exists or the node is launched. -->
-      <nav class="nav-tabs" data-nav>
-        <button class="nav-tab" data-route="/">Home</button>
-        <button class="nav-tab" data-route="/app" data-app-tab hidden>Dashboard</button>
-        <button class="nav-tab" data-route="/wallet" data-app-tab hidden>Wallet</button>
-        <button class="nav-tab" data-route="/mine" data-app-tab hidden>Mine</button>
-        <button class="nav-tab" data-route="/explorer" data-app-tab hidden>Explorer</button>
-        <button class="nav-tab" data-route="/scripts" data-app-tab hidden>Scripts</button>
-        <button class="nav-tab" data-route="/mempool" data-app-tab hidden>Mempool</button>
-        <button class="nav-tab" data-route="/about">About</button>
-        <button class="nav-tab" data-route="/highlights">Community</button>
-        <button class="nav-tab" data-route="/developers">Developers</button>
-        <button class="nav-tab" data-route="/settings" data-app-tab hidden>Settings</button>
-      </nav>
-      <div class="topbar-right" data-lang-host>
-      <div class="netstats" hidden>
-        <span class="stat"><span class="stat-dot" data-stat-dot="net"></span><span data-stat="height">height -</span></span>
-        <span class="stat" data-stat="miners">miners -</span>
-        <span class="stat" data-stat="peers">peers -</span>
-        <span class="stat" data-stat="mempool">mempool -</span>
-        <span class="stat" data-stat="difficulty">diff -</span>
-        <span class="stat" data-stat="history" hidden>history -</span>
-      </div>
-      </div>
-    </header>
-
-    <main data-view-root></main>
-
-    <div class="toast" data-block-toast hidden role="status" aria-live="polite">
-      <div class="toast-icon">⛏</div>
-      <div class="toast-body">
-        <div class="toast-title" data-toast-title>Block found!</div>
-        <div class="toast-sub" data-toast-sub></div>
-      </div>
-    </div>
-
-    <footer class="sitefoot">
-      <span class="sitefoot-text">BrowserCoin · a cryptocurrency that lives in your browser</span>
-      <div class="sitefoot-links">
-        <a class="sitefoot-link" href="https://discord.gg/xV3De6ErTr" target="_blank" rel="noopener noreferrer" aria-label="Join the BrowserCoin Discord">
-          <svg class="sitefoot-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
-            <path d="M20.317 4.369A19.79 19.79 0 0 0 16.558 3.2a.074.074 0 0 0-.079.037c-.34.607-.719 1.4-.984 2.022a18.27 18.27 0 0 0-5.486 0 12.6 12.6 0 0 0-.997-2.022.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C1.235 7.99.574 11.515.9 14.996a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.009c.12.099.246.198.373.292a.077.077 0 0 1-.006.127c-.598.349-1.22.645-1.873.892a.076.076 0 0 0-.04.107c.36.698.772 1.362 1.225 1.993a.077.077 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.056c.5-4.052-.838-7.545-3.549-10.6a.06.06 0 0 0-.031-.028ZM8.02 13.331c-1.182 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z"/>
-          </svg>
-          <span>Join Discord</span>
-        </a>
-        <a class="sitefoot-link" href="https://www.reddit.com/r/browserCoin/" target="_blank" rel="noopener noreferrer" aria-label="Visit the BrowserCoin subreddit">
-          <svg class="sitefoot-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
-            <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0Zm5.01 13.2c.014.143.021.288.021.434 0 2.219-2.584 4.018-5.771 4.018-3.187 0-5.771-1.799-5.771-4.018 0-.146.007-.291.021-.434a1.32 1.32 0 0 1-.756-1.194 1.32 1.32 0 0 1 1.32-1.32c.343 0 .654.131.888.345 1.066-.77 2.54-1.266 4.176-1.323l.711-3.343a.273.273 0 0 1 .325-.21l2.354.5a.94.94 0 1 1-.108.43l-2.105-.447-.636 2.996c1.612.067 3.064.562 4.119 1.327a1.31 1.31 0 0 1 .888-.345 1.32 1.32 0 0 1 1.32 1.32c0 .515-.297.96-.729 1.184Zm-7.93-.31a.94.94 0 1 0 0 1.879.94.94 0 0 0 0-1.879Zm5.84 0a.94.94 0 1 0 0 1.879.94.94 0 0 0 0-1.879Zm-.288 3.038a.273.273 0 0 0-.386-.001c-.488.488-1.484.66-2.246.66-.762 0-1.758-.172-2.246-.66a.273.273 0 1 0-.387.386c.696.696 2.026.749 2.633.749.607 0 1.937-.053 2.633-.749a.273.273 0 0 0-.001-.385Z"/>
-          </svg>
-          <span>Reddit</span>
-        </a>
-        <a class="sitefoot-link" href="https://github.com/swompythesecond/BrowserCoin" target="_blank" rel="noopener noreferrer" aria-label="View source on GitHub">
-          <svg class="sitefoot-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
-            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-.99-.02-1.94-3.2.7-3.87-1.54-3.87-1.54-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.69 1.24 3.34.95.1-.74.4-1.24.72-1.53-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.26 5.68.41.35.78 1.05.78 2.12 0 1.53-.01 2.76-.01 3.13 0 .3.21.66.79.55C20.21 21.38 23.5 17.07 23.5 12 23.5 5.65 18.35.5 12 .5Z"/>
-          </svg>
-          <span>View on GitHub</span>
-        </a>
-        <a class="sitefoot-link" href="https://x.com/XBrowserCoin" target="_blank" rel="noopener noreferrer" aria-label="Follow BrowserCoin on X">
-          <svg class="sitefoot-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
-            <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117Z"/>
-          </svg>
-          <span>Follow on X</span>
-        </a>
-      </div>
-    </footer>
-
+    <div id="app" class="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

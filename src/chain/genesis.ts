@@ -1,22 +1,31 @@
 import type { Block } from './block.js';
+import {
+  HALVING_INTERVAL as BITSURGE_HALVING_INTERVAL,
+  INITIAL_BLOCK_REWARD,
+  MAX_BITSURGE_SUPPLY,
+  MINING_SUPPLY,
+  SURGE,
+} from '../bitsurge/tokenomics.js';
 
 /** Network identity baked into tx signatures to prevent cross-chain replay. */
-export const CHAIN_ID = 0xc01dfeed;
+export const CHAIN_ID = 0xb1750001;
 
-/** Smallest unit: 1 BRC = 1e8 wei. */
-export const COIN = 100_000_000n;
+/** Smallest unit: 1 BitSurge = 1e8 base units. */
+export const COIN = SURGE;
 
-/** Initial block reward (50 BRC), halved every HALVING_INTERVAL blocks. */
-export const INITIAL_REWARD = 50n * COIN;
-export const HALVING_INTERVAL = 210_000;
+/** Initial block reward (5 BitSurge), halved every HALVING_INTERVAL blocks. */
+export const INITIAL_REWARD = INITIAL_BLOCK_REWARD;
+export const HALVING_INTERVAL = BITSURGE_HALVING_INTERVAL;
 
 /**
- * Hard cap on any single monetary value in a transaction. Post-Bitcoin-2010
- * defense-in-depth — bigint can't overflow, but capping fields makes the
- * "impossible" attack literally inexpressible. Equal to max supply (21M),
- * so no tx can claim more value than will ever exist on the chain.
+ * Hard cap on any single BitSurge monetary value in a transaction.
+ * Equal to max BitSurge supply (25,500). BitShard amounts are uncapped
+ * and are not checked against this constant.
  */
-export const MAX_MONEY = 21_000_000n * COIN;
+export const MAX_MONEY = MAX_BITSURGE_SUPPLY;
+
+/** Mining emission cap (vault holds the remaining 4,500). */
+export const MAX_MINING_SUPPLY = MINING_SUPPLY;
 
 /** Target one block every 2.5 minutes (150 s), 4x faster than Bitcoin. */
 export const TARGET_BLOCK_TIME_S = 150;
@@ -121,9 +130,10 @@ export const GENESIS_DIFFICULTY_COMPACT = 0x20020000;
 /** Maximum hash value treated as "infinity" target, used in chain-work math. */
 export const MAX_TARGET = (1n << 256n) - 1n;
 
-/** Coinbase reward at a given height (account-model implicit coinbase). */
+/** Pending BitSurge subsidy at a given height (claim-based coinbase). */
 export function blockReward(height: number): bigint {
-  const halvings = Math.floor(height / HALVING_INTERVAL);
+  if (height <= 0) return 0n;
+  const halvings = Math.floor((height - 1) / HALVING_INTERVAL);
   if (halvings >= 64) return 0n; // subsidy exhausted
   return INITIAL_REWARD >> BigInt(halvings);
 }

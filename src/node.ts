@@ -1,6 +1,7 @@
 import { Blockchain } from './chain/blockchain.js';
 import { Mempool } from './chain/mempool.js';
-import { signTx, signLock, lockIdOf, redeemSighash, TxKind, type Transaction } from './chain/transaction.js';
+import { signTx, signLock, signAction, lockIdOf, redeemSighash, TxKind, type Transaction } from './chain/transaction.js';
+import { requiredGasFee } from './chain/state.js';
 import { scriptHash } from './chain/script.js';
 import { hashlockSigScript } from './chain/scriptBuild.js';
 import { sign as signMessage } from './crypto/keys.js';
@@ -21,6 +22,8 @@ import {
   getLock,
   serializeState,
   serializeLocks,
+  serializeExtra,
+  type ExtraStateSnapshot,
   stateRoot,
   type StateRow,
   type LockRow,
@@ -56,6 +59,7 @@ interface StateSnapshot {
   finalizedHashHex: string;
   accounts: StateRow[]; // state AFTER the finalized block
   locks?: LockRow[];    // script locks live at the finalized block (omitted pre-fork / old snapshots)
+  extra?: ExtraStateSnapshot;
 }
 
 /**
@@ -418,7 +422,7 @@ export class Node {
    * back to a clean full replay.
    */
   private async replayWithSnapshot(stored: StoredBlock[], snap: StateSnapshot): Promise<void> {
-    const anchorState = deserializeState(snap.accounts, snap.locks ?? []);
+    const anchorState = deserializeState(snap.accounts, snap.locks ?? [], snap.extra);
     const finalizedHeight = snap.finalizedHeight;
     let anchorSeeded = false;
 
@@ -471,7 +475,7 @@ export class Node {
     if (!(bytes instanceof Uint8Array) || bytes.length !== hc.anchorHeight * HEADER_LEN) {
       throw new Error('header blob length mismatch');
     }
-    const anchorState = deserializeState(snap.accounts, snap.locks ?? []);
+    const anchorState = deserializeState(snap.accounts, snap.locks ?? [], snap.extra);
     const byHash = new Map<string, StoredBlock>();
     for (const row of stored) byHash.set(row.hash, row);
 
@@ -559,6 +563,7 @@ export class Node {
         finalizedHashHex: at.hashHex,
         accounts: serializeState(at.state),
         locks: serializeLocks(at.state),
+        extra: serializeExtra(at.state),
       };
       await putMeta('stateSnapshot', snap);
       this.lastSnapshotHeight = finalizedHeight;
@@ -621,6 +626,7 @@ export class Node {
           finalizedHashHex: data.anchorHashHex,
           accounts: data.accounts,
           locks: data.locks,
+          extra: data.extra,
         };
         await putMeta('headerChain', headerChain);
         await putMeta('stateSnapshot', snap);
@@ -661,7 +667,7 @@ export class Node {
       // Label it 'offline' only when truly unreachable; a reachable-but-not-yet-
       // caught-up server (e.g. heartbeats work but /tip keeps failing) keeps its
       // current phase but still gets a dismiss button.
-      if (!connected) this.emitSync({ phase: 'offline', canDismiss: true });
+      if (!connected) this.emitSync({ phase: 'offline', canDismiss: true, syncing: false });
       else this.emitSync({ canDismiss: true });
     }, 12000);
 
@@ -718,10 +724,10 @@ export class Node {
     // we're within the trivial-backlog window. Until then keep the overlay up so
     // we never expose a height-0 cached chain during the connect window. If no
     // one ever answers, target stays 0 and the 12s safety net handles it.
-    if (target > 0 && (serverUp || peerUp)) {
+    // A brand-new BitSurge chain sits at height 0 on both the local tab and the
+    // helper. Treat that as caught up so solo mining can start immediately.
+    if ((serverUp || peerUp) && target - local <= SYNC_BACKLOG_BLOCKS) {
       this.emitSync({ syncing: false, phase: 'ready', aux: undefined });
-      // Fast-synced (or reloaded mid-backfill) tabs still miss historical tx
-      // bodies — start/resume the background backfill now that we're caught up.
       this.maybeStartBackfill();
     } else if (serverUp || peerUp) {
       this.emitSync({ phase: 'fetching' });
@@ -983,6 +989,33 @@ export class Node {
     this.miner.refresh();
     this.emitChain();
     return null;
+  }
+
+  currentGasFee(): bigint {
+    return requiredGasFee(this.chain.tipState);
+  }
+
+  replaceWallet(kp: KeyPair): void {
+    this.wallet = kp;
+    this.miner.setMinerAddress(kp.publicKey);
+    this.emitWallet();
+    this.emitChain();
+  }
+
+  submitAction(partial: Omit<Transaction, 'signature' | 'from' | 'nonce' | 'fee' | 'to'> & { fee?: bigint; to?: Uint8Array }): string | null {
+    const fee = partial.fee ?? this.currentGasFee();
+    const tx = signAction(
+      {
+        ...partial,
+        from: this.wallet.publicKey,
+        to: partial.to ?? new Uint8Array(32),
+        amount: partial.amount ?? 0n,
+        fee,
+        nonce: this.myNonce(),
+      },
+      this.wallet.privateKey,
+    );
+    return this.submit(tx);
   }
 
   /** Shared broadcast tail for a built script tx. */
