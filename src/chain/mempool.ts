@@ -80,9 +80,9 @@ export class Mempool {
     const sErr = validateTxStructure(tx);
     if (sErr) return sErr;
 
-    const feePerByte = tx.fee / BigInt(encodedTxLen(tx));
-    if (feePerByte < MIN_FEE_PER_BYTE) return 'fee too low';
     const feeExempt = txKind(tx) === TxKind.Username || txKind(tx) === TxKind.Heartbeat;
+    const feePerByte = tx.fee / BigInt(encodedTxLen(tx));
+    if (!feeExempt && feePerByte < MIN_FEE_PER_BYTE) return 'fee too low';
     if (!isRedeem(tx) && !feeExempt && txKind(tx) !== TxKind.Transfer && txKind(tx) !== TxKind.Lock && tx.fee < requiredGasFee(state)) {
       return 'fee below dynamic gas';
     }

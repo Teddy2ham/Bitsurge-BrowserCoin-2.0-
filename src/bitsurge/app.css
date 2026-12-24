@@ -344,6 +344,7 @@ select.lock-period {
 .wallet-modal .qr { display: flex; justify-content: center; margin: 10px 0; }
 .wallet-modal .qr svg { width: 160px; height: 160px; background: white; padding: 8px; border-radius: 8px; }
 .gas-line { color: var(--accent); font-size: 13px; margin: 6px 0 12px; }
+.page-gas { margin: 10px 0 16px; }
 
 .mobile-header, .hamburger, .drawer-back { display: none; }
 

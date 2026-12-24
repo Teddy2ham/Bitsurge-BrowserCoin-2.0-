@@ -228,7 +228,7 @@ function landingHtml(): string {
       <button class="btn-orange" data-act="${ready ? 'enter' : 'connect'}">${ready ? 'ENTER DASHBOARD' : 'CONNECT WALLET'}</button>
     </div>
     <h2>HOW ARE THE BLOCK REWARDS ISSUED?</h2>
-    <p>The block rewards are issued via a claim system whereby winners whether solo mining or pool mining will see pending block rewards of BitSurge to claim on their dashboard.</p>
+    <p>The block rewards are issued via a claim system whereby winners whether solo mining or pool mining will see pending block rewards of BitSurge to claim on their dashboard. Active miners also earn BitShards, which can be burned in the Vault for BitSurge.</p>
     ${footLinks()}
   </div>`;
 }
@@ -284,13 +284,13 @@ function dashboardHtml(): string {
         <p class="orange">${surge(pendingS)} BitSurge · ${shards(pendingH)} BitShards</p>
         <button class="btn-orange claim-btn" data-act="claim-rewards">CLAIM REWARDS</button>
         <p class="note">Note: Your Pending Rewards are safe! They won't reset or disappear; you can claim them anytime.</p>
-        <p class="gas-line">Network gas fee: ${surge(n.currentGasFee())} BitSurge</p>
+        <p class="gas-line">Live dynamic gas fee: ${surge(n.currentGasFee())} BitSurge. If your spendable balance is 0, the claim fee is paid from pending BitSurge.</p>
       </section>
       <section class="card">
         <h3>TOTAL REWARDS HISTORY</h3>
-        <p>Solo mining: ${hist.solo === 0n ? 'NaN' : surge(hist.solo)}</p>
-        <p>Pool 1: ${hist.pool1 === 0n ? 'NaN' : surge(hist.pool1)}</p>
-        <p>Pool 2: ${hist.pool2 === 0n ? 'NaN' : surge(hist.pool2)}</p>
+        <p>Solo mining: ${surge(hist.solo)}</p>
+        <p>Pool 1: ${surge(hist.pool1)}</p>
+        <p>Pool 2: ${surge(hist.pool2)}</p>
         <p>Total rewards won by user: ${surge(hist.solo + hist.pool1 + hist.pool2)}</p>
       </section>
     </div>`;
@@ -328,6 +328,7 @@ function poolsHtml(): string {
       <h3>PREFERRED POOL: ${poolDisplayName(preferred).toUpperCase()}</h3>
       <p>75% fee discount · ${formatFeePct(poolFeeBps(preferred, ts))} pool fee (standard ${formatFeePct(poolFeeBps(nextId, ts))})</p>
       <p>Next rotation: ${poolDisplayName(nextId)} in ${countdown}</p>
+      <p>Pool block rewards pay a ${formatFeePct(poolFeeBps(nextId, ts))} pool/dev fee, or ${formatFeePct(poolFeeBps(preferred, ts))} while that pool is preferred. Live dynamic gas fee: ${node ? surge(node.currentGasFee()) : '0'} BitSurge.</p>
     </div>
     <p class="pool-scroll-hint">Please scroll to see The full data of each pool to the right of the screen</p>
     <div class="pool-table">
@@ -383,6 +384,7 @@ function vaultHtml(): string {
   const vault = n.chain.tipState.vault;
   const myShards = getShards(n.chain.tipState, n.wallet.address);
   return `<h1 class="page-title">BITSURGE VAULT</h1>
+    <p>BitShards are the uncapped mining reward. Burn them here against the constant-product Vault. The reserve started at 4,500 BitSurge and rises as 30% of network gas fees are added. Live dynamic gas fee: ${surge(n.currentGasFee())} BitSurge.</p>
     <div class="vault-grid">
       <section class="card">
         <h3>VAULT RESERVE</h3>
@@ -445,6 +447,7 @@ function shellHtml(): string {
       </div>
       <main class="main">
         ${bar}
+        ${node ? `<p class="gas-line page-gas">Live dynamic gas fee: ${surge(node.currentGasFee())} BitSurge. Usage raises the fee; more active validators dampen spikes.</p>` : ''}
         ${page}
       </main>
     </div>
@@ -477,6 +480,15 @@ function bind(root: HTMLElement): void {
       render();
     });
   });
+}
+
+function notice(title: string, text: string): void {
+  const back = modal(`
+    <h2>${escapeHtml(title)}</h2>
+    <p>${escapeHtml(text)}</p>
+    <button class="btn-orange" data-m="ok">OK</button>
+  `);
+  back.querySelector('[data-m="ok"]')!.addEventListener('click', () => back.remove());
 }
 
 function modal(html: string): HTMLElement {
@@ -545,7 +557,7 @@ function openConnect(): void {
       back.remove();
       afterWallet(kp);
     } catch (e) {
-      alert((e as Error).message);
+      notice('WALLET ERROR', (e as Error).message);
     }
   });
 }
@@ -575,7 +587,7 @@ function openUsername(): void {
   back.querySelector('[data-m="set"]')!.addEventListener('click', () => {
     const name = back.querySelector<HTMLInputElement>('[data-uname]')!.value.trim();
     if (!/^[A-Za-z0-9_]{3,24}$/.test(name)) {
-      alert('Username must be 3-24 letters, numbers, or underscores.');
+      notice('USERNAME', 'Username must be 3-24 letters, numbers, or underscores.');
       return;
     }
     setLocalUsername(name);
@@ -702,7 +714,7 @@ function openSend(): void {
     const to = back.querySelector<HTMLInputElement>('[data-to]')!.value.trim();
     const amt = back.querySelector<HTMLInputElement>('[data-amt]')!.value.trim();
     const err = n.send(hexToBytes(to), amt, formatAmount(n.currentGasFee()));
-    if (err) alert(err);
+    if (err) notice('SEND FAILED', err);
     else back.remove();
   });
 }
@@ -712,14 +724,26 @@ function sendChat(): void {
   const text = input?.value.trim() ?? '';
   if (!text || !node) return;
   const err = node.submitAction({ kind: TxKind.Chat, amount: 0n, room: chatRoom, message: text });
-  if (err) alert(err);
+  if (err) notice('CHAT FAILED', err);
   else if (input) input.value = '';
 }
 
 function claim(kind: TxKind): void {
   if (!node) return;
+  if (kind === TxKind.ClaimRewards) {
+    const pendingS = getPendingSurge(node.chain.tipState, node.wallet.address);
+    const pendingH = getPendingShards(node.chain.tipState, node.wallet.address);
+    if (pendingS === 0n && pendingH === 0n) {
+      notice('NOTHING TO CLAIM', 'Mine a block to earn pending BitSurge and BitShards, then claim them here.');
+      return;
+    }
+  }
+  if (kind === TxKind.ClaimFees && getPendingFees(node.chain.tipState, node.wallet.address) === 0n) {
+    notice('NOTHING TO CLAIM', 'Validator fees accrue as pending until you claim them.');
+    return;
+  }
   const err = node.submitAction({ kind, amount: 0n });
-  if (err) alert(err);
+  if (err) notice('CLAIM FAILED', err);
 }
 
 function confirmJoin(poolId: number): void {
@@ -746,7 +770,7 @@ function confirmJoin(poolId: number): void {
   back.querySelector('[data-m="cancel"]')!.addEventListener('click', () => back.remove());
   back.querySelector('[data-m="go"]')!.addEventListener('click', () => {
     const err = node!.submitAction({ kind: TxKind.PoolJoin, amount: 0n, poolId });
-    if (err) alert(err === 'insufficient balance' ? 'Pool join needs BitSurge to pay the network gas fee. Mine and claim rewards first.' : err);
+    if (err) notice('JOINING POOL FAILED', err === 'insufficient balance' ? 'Pool join needs BitSurge to pay the network gas fee. Mine and claim rewards first.' : err);
     back.remove();
   });
 }
@@ -779,7 +803,7 @@ function confirmLeave(poolId: number): void {
   back.querySelector('[data-m="cancel"]')!.addEventListener('click', () => back.remove());
   back.querySelector('[data-m="go"]')!.addEventListener('click', () => {
     const err = node!.submitAction({ kind: TxKind.PoolLeave, amount: 0n });
-    if (err) alert(err);
+    if (err) notice('LEAVING POOL FAILED', err);
     back.remove();
   });
 }
@@ -789,7 +813,11 @@ function confirmLock(): void {
   const amountStr = document.querySelector<HTMLInputElement>('[data-val-amount]')?.value ?? '0';
   const days = Number(document.querySelector<HTMLSelectElement>('[data-val-days]')?.value ?? 30);
   let amount: bigint;
-  try { amount = parseAmount(amountStr); } catch (e) { alert((e as Error).message); return; }
+  try { amount = parseAmount(amountStr); } catch (e) { notice('INVALID AMOUNT', (e as Error).message); return; }
+  if (amount <= 0n) {
+    notice('INVALID AMOUNT', 'Enter a BitSurge amount greater than 0 to start validating.');
+    return;
+  }
   const back = modal(`
     <h2>LOCKING BITSURGE: ${days} DAYS!</h2>
     <p>You are locking ${formatAmount(amount)} BitSurge tokens for ${days} days. Keep in mind you can have up to 5 validators per wallet only.</p>
@@ -802,7 +830,7 @@ function confirmLock(): void {
   back.querySelector('[data-m="cancel"]')!.addEventListener('click', () => back.remove());
   back.querySelector('[data-m="go"]')!.addEventListener('click', () => {
     const err = node!.submitAction({ kind: TxKind.ValidatorLock, amount, lockDays: days });
-    if (err) alert(err);
+    if (err) notice('LOCK FAILED', err);
     back.remove();
   });
 }
@@ -829,7 +857,7 @@ function redeemVault(): void {
   const [w, f = ''] = raw.split('.');
   const amount = BigInt(w || '0') * SHARD + BigInt((f + '00000000').slice(0, 8) || '0');
   const err = node.submitAction({ kind: TxKind.VaultRedeem, amount });
-  if (err) alert(err);
+  if (err) notice('REDEEM FAILED', err);
 }
 
 export function bootBitSurge(): void {

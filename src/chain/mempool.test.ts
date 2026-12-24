@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Mempool } from './mempool.js';
-import { signTx } from './transaction.js';
+import { signAction, signTx, TxKind } from './transaction.js';
 import { generateKeyPair } from '../crypto/keys.js';
 import { COIN, MEMPOOL_TX_TTL_MS, TARGET_BLOCK_TIME_S } from './genesis.js';
-import { emptyState, type State } from './state.js';
+import { emptyState, requiredGasFee, type State } from './state.js';
 
 const GRACE_MS = TARGET_BLOCK_TIME_S * 1000;
 const BIG_BUDGET = 1 << 20; // plenty of room — these tests never hit the size cap
@@ -194,5 +194,62 @@ describe('mempool unminable eviction', () => {
     // Well past the grace (but under the TTL) the queue is untouched.
     expect(mp.pruneUnminable(state, GRACE_MS + 1)).toBe(0);
     expect(mp.size()).toBe(5);
+  });
+});
+
+describe('BitSurge fee-exempt actions', () => {
+  it('admits username and heartbeat txs that pay no fee', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    const mp = new Mempool();
+    const username = signAction(
+      {
+        kind: TxKind.Username,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 0,
+        message: 'QAClaim',
+      },
+      alice.privateKey,
+    );
+    const heartbeat = signAction(
+      {
+        kind: TxKind.Heartbeat,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: 0n,
+        nonce: 1,
+        poolId: 0,
+        hashrate: 10n,
+        shares: 1,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(username, state)).toBeNull();
+    expect(mp.add(heartbeat, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(2);
+  });
+
+  it('admits a ClaimRewards tx paid from pending BitSurge when spendable balance is 0', () => {
+    const alice = generateKeyPair();
+    const state = emptyState();
+    state.pendingSurge.set(alice.address, 5n * COIN);
+    const mp = new Mempool();
+    const claim = signAction(
+      {
+        kind: TxKind.ClaimRewards,
+        from: alice.publicKey,
+        to: new Uint8Array(32),
+        amount: 0n,
+        fee: requiredGasFee(state),
+        nonce: 0,
+      },
+      alice.privateKey,
+    );
+    expect(mp.add(claim, state)).toBeNull();
+    expect(mp.selectForBlock(state, BIG_BUDGET)).toHaveLength(1);
   });
 });
